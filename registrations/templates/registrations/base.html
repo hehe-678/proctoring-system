@@ -1,0 +1,5 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{% block title %}监考报名{% endblock %}</title></head>
+<body>{% if user.is_authenticated %}<nav><a href="{% url 'session_catalog' %}">场次目录</a> · <a href="{% url 'registration_results' %}">我的报名</a>
+<form method="post" action="{% url 'logout' %}">{% csrf_token %}<button>退出登录</button></form></nav>{% endif %}
+<main>{% block content %}{% endblock %}</main></body></html>

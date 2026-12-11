@@ -32,3 +32,6 @@ TEMPLATES = [{
         "django.contrib.messages.context_processors.messages",
     ]},
 }]
+INSTALLED_APPS += ["registrations"]
+LOGIN_URL = "login"
+LOGIN_REDIRECT_URL = "session_catalog"

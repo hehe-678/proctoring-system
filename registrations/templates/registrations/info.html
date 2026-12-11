@@ -1,0 +1,2 @@
+<p>{{ session.location }} · {{ session.get_level_display }} · 标准学时 {{ session.standard_hours }}</p>
+<p>考试 {{ session.date|date:"Y-m-d" }} {{ session.start_time|time:"H:i" }}–{{ session.end_time|time:"H:i" }}，要求到场 {{ arrival|date:"Y-m-d H:i" }}</p>
