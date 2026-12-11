@@ -1,0 +1,117 @@
+# STATUS DEFINITIONS:
+# ==================
+# Epic Status:
+#   - backlog: Epic not yet started
+#   - in-progress: Epic actively being worked on
+#   - done: All stories in epic completed
+
+# Story Status:
+#   - backlog: Story only exists in epic file
+#   - ready-for-dev: Story file created, ready for development
+#   - in-progress: Developer actively working on implementation
+#   - review: Implementation complete, ready for review
+#   - done: Story completed
+
+# Retrospective Status:
+#   - optional: Can be completed but not required
+#   - done: Retrospective has been completed
+
+# Action Item Status:
+#   - open: Committed during a retrospective, not yet addressed
+#   - in-progress: Actively being worked on
+#   - done: Completed
+
+# WORKFLOW NOTES:
+# ===============
+# - Epic transitions to 'in-progress' automatically when its first story starts (via build's sprint sync)
+# - Stories can be worked in parallel if team capacity allows
+# - Developer typically creates the next story after the previous one is 'done' to incorporate learnings
+# - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
+# - Retrospective appends its action items to action_items; the status view surfaces open ones
+generated: 12-11-2026 18:52
+last_updated: 12-11-2026 23:43
+project: proctoring-system
+project_key: NOKEY
+tracking_system: file-system
+story_location: _bmad-output/planning-artifacts/stories
+development_status:
+  epic-1: in-progress
+  1-1-学生通过培训取得跨学期资格: review
+  1-2-教师发布一个学生名额的场次: ready-for-dev
+  epic-1-retrospective: optional
+
+  epic-2: backlog
+  2-1-合格学生报名并取得席位或候补顺序: ready-for-dev
+  2-2-学生重提报名时保留原结果: ready-for-dev
+  2-3-学生候补重叠场次并最多承担一场: ready-for-dev
+  2-4-学生合规退出-教师处理空缺: ready-for-dev
+  2-5-学生在锁定期报名空缺场次: ready-for-dev
+  2-6-教师取消整场-学生释放占用并可重新报名: ready-for-dev
+  epic-2-retrospective: optional
+
+  epic-3: backlog
+  3-1-教师确认逐场出勤并认定本场学时: ready-for-dev
+  3-2-学生按开考顺序取得首次缺席及下一场认定: ready-for-dev
+  3-3-第二次缺席后分别处理未来报名: ready-for-dev
+  3-4-教师更正事实-学生获得重算结果: ready-for-dev
+  3-5-学生恢复资格后重新报名: ready-for-dev
+  3-6-学生从个人累计追溯逐场明细: ready-for-dev
+  3-7-教师按学生及培养层次汇总本人场次: ready-for-dev
+  epic-3-retrospective: optional
+story_dependencies:
+  1-1-学生通过培训取得跨学期资格: []
+  1-2-教师发布一个学生名额的场次: []
+  2-1-合格学生报名并取得席位或候补顺序:
+  - 1-1-学生通过培训取得跨学期资格
+  - 1-2-教师发布一个学生名额的场次
+  2-2-学生重提报名时保留原结果:
+  - 2-1-合格学生报名并取得席位或候补顺序
+  2-3-学生候补重叠场次并最多承担一场:
+  - 2-1-合格学生报名并取得席位或候补顺序
+  2-4-学生合规退出-教师处理空缺:
+  - 2-3-学生候补重叠场次并最多承担一场
+  2-5-学生在锁定期报名空缺场次:
+  - 2-1-合格学生报名并取得席位或候补顺序
+  - 2-4-学生合规退出-教师处理空缺
+  2-6-教师取消整场-学生释放占用并可重新报名:
+  - 1-2-教师发布一个学生名额的场次
+  - 2-5-学生在锁定期报名空缺场次
+  3-1-教师确认逐场出勤并认定本场学时:
+  - 2-1-合格学生报名并取得席位或候补顺序
+  3-2-学生按开考顺序取得首次缺席及下一场认定:
+  - 2-4-学生合规退出-教师处理空缺
+  - 2-6-教师取消整场-学生释放占用并可重新报名
+  - 3-1-教师确认逐场出勤并认定本场学时
+  3-3-第二次缺席后分别处理未来报名:
+  - 2-4-学生合规退出-教师处理空缺
+  - 2-5-学生在锁定期报名空缺场次
+  - 3-1-教师确认逐场出勤并认定本场学时
+  3-4-教师更正事实-学生获得重算结果:
+  - 3-2-学生按开考顺序取得首次缺席及下一场认定
+  - 3-3-第二次缺席后分别处理未来报名
+  3-5-学生恢复资格后重新报名:
+  - 2-2-学生重提报名时保留原结果
+  - 3-3-第二次缺席后分别处理未来报名
+  - 3-4-教师更正事实-学生获得重算结果
+  3-6-学生从个人累计追溯逐场明细:
+  - 2-6-教师取消整场-学生释放占用并可重新报名
+  - 3-2-学生按开考顺序取得首次缺席及下一场认定
+  3-7-教师按学生及培养层次汇总本人场次:
+  - 3-1-教师确认逐场出勤并认定本场学时
+  - 3-2-学生按开考顺序取得首次缺席及下一场认定
+story_files:
+  1-1-学生通过培训取得跨学期资格: _bmad-output/planning-artifacts/stories/story-1.1.md
+  1-2-教师发布一个学生名额的场次: _bmad-output/planning-artifacts/stories/story-1.2.md
+  2-1-合格学生报名并取得席位或候补顺序: _bmad-output/planning-artifacts/stories/story-2.1.md
+  2-2-学生重提报名时保留原结果: _bmad-output/planning-artifacts/stories/story-2.2.md
+  2-3-学生候补重叠场次并最多承担一场: _bmad-output/planning-artifacts/stories/story-2.3.md
+  2-4-学生合规退出-教师处理空缺: _bmad-output/planning-artifacts/stories/story-2.4.md
+  2-5-学生在锁定期报名空缺场次: _bmad-output/planning-artifacts/stories/story-2.5.md
+  2-6-教师取消整场-学生释放占用并可重新报名: _bmad-output/planning-artifacts/stories/story-2.6.md
+  3-1-教师确认逐场出勤并认定本场学时: _bmad-output/planning-artifacts/stories/story-3.1.md
+  3-2-学生按开考顺序取得首次缺席及下一场认定: _bmad-output/planning-artifacts/stories/story-3.2.md
+  3-3-第二次缺席后分别处理未来报名: _bmad-output/planning-artifacts/stories/story-3.3.md
+  3-4-教师更正事实-学生获得重算结果: _bmad-output/planning-artifacts/stories/story-3.4.md
+  3-5-学生恢复资格后重新报名: _bmad-output/planning-artifacts/stories/story-3.5.md
+  3-6-学生从个人累计追溯逐场明细: _bmad-output/planning-artifacts/stories/story-3.6.md
+  3-7-教师按学生及培养层次汇总本人场次: _bmad-output/planning-artifacts/stories/story-3.7.md
