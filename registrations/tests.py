@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from datetime import date, time, timedelta
 from threading import Barrier, Event
 from unittest.mock import patch
@@ -198,6 +199,51 @@ class ConcurrentRegistrationTests(RegistrationFixtures, TransactionTestCase):
 
     def test_simultaneous_requests(self):
         self.exercise(False)
+
+    def double_click(self, profile, client, status, sequence):
+        form = self.form(client, self.exam)
+        other_client = Client(enforce_csrf_checks=True)
+        other_client.cookies = deepcopy(client.cookies)
+        clients = [client, other_client]
+        barrier = Barrier(2, timeout=15)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(self.submit, actor, form, barrier.wait)
+                       for actor in clients]
+            results = [future.result(timeout=20) for future in futures]
+
+        self.assertNotEqual(results[0][1], results[1][1])
+        record = Registration.objects.get(session=self.exam, student=profile)
+        self.assertEqual((record.status, record.sequence), (status, sequence))
+        url = reverse("registration_result", args=[record.pk])
+        for actor, (response, _) in zip(clients, results):
+            self.assertRedirects(response, url, fetch_redirect_response=False)
+            self.assertContains(actor.get(url), f"{record.get_status_display()} · 场内序号 {sequence}")
+        return url
+
+    def test_accepted_retries_return_original_seat(self):
+        student, client = self.applicants[0]
+        original = self.apply(client, self.exam)
+        self.assertEqual(self.double_click(student, client, "accepted", 1), original.url)
+
+    def test_waitlisted_retries_preserve_queue(self):
+        seat, accepted = self.applicants[0]
+        student, first = self.applicants[1]
+        second_student, second = self.student("third")
+        responses = [self.apply(actor, self.exam) for actor in (accepted, first, second)]
+        for response in responses:
+            self.assertEqual(response.status_code, 302)
+        roster = Registration.objects.filter(session=self.exam).order_by("sequence")
+        fields = ("pk", "student_id", "status", "sequence")
+        before = list(roster.values_list(*fields))
+        self.assertEqual([row[1:] for row in before], [
+            (seat.pk, "accepted", 1), (student.pk, "waitlisted", 2), (second_student.pk, "waitlisted", 3),
+        ])
+        self.assertEqual(self.double_click(student, first, "waitlisted", 2), responses[1].url)
+        self.assertEqual(list(roster.values_list(*fields)), before)
+
+    def test_double_click_on_empty_session(self):
+        student, client = self.applicants[0]
+        self.double_click(student, client, "accepted", 1)
 
     def test_later_request_acquires_lock_first(self):
         self.exercise(True)
