@@ -2,6 +2,14 @@
 
 from django import forms
 from django.contrib import admin
+from django.core.exceptions import PermissionDenied
+from django.http import Http404
+from django.shortcuts import redirect
+from django.template.response import TemplateResponse
+from django.urls import path
+from django.views.decorators.http import require_POST
+from registrations.models import Registration
+from registrations.services import HandoffBusy, RegistrationDenied, withdraw
 from .models import ExamSession
 
 
@@ -24,6 +32,31 @@ class PublishForm(forms.ModelForm):
 class ExamSessionAdmin(admin.ModelAdmin):
     form = PublishForm
     list_display = ("name", "date", "level", "standard_hours", "student_places")
+
+    def get_urls(self):
+        return [
+            path("<int:session_id>/remove/<int:pk>/", self.admin_site.admin_view(require_POST(self.remove)),
+                 name="exams_examsession_remove"),
+            *super().get_urls(),
+        ]
+
+    def remove(self, request, session_id, pk):
+        if not self.has_view_permission(request):
+            raise PermissionDenied
+        try:
+            withdraw(session_id, pk, request.user, as_publisher=True)
+        except (ExamSession.DoesNotExist, Registration.DoesNotExist):
+            raise Http404
+        except RegistrationDenied as error:
+            return TemplateResponse(request, "admin/exams/handoff_error.html",
+                                    self.admin_site.each_context(request) | {"error": str(error), "session_id": session_id},
+                                    status=503 if isinstance(error, HandoffBusy) else 400)
+        return redirect("admin:exams_examsession_change", session_id)
+
+    def render_change_form(self, request, context, add=False, change=False, form_url="", obj=None):
+        if obj:
+            context["accepted"] = obj.registration_set.filter(status=Registration.Status.ACCEPTED).select_related("student__user").first()
+        return super().render_change_form(request, context, add, change, form_url, obj)
 
     def get_fields(self, request, obj=None):
         if obj is None:

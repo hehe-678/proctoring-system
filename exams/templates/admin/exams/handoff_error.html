@@ -1,0 +1,5 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<p role="alert">{{ error }}</p>
+<a href="{% url 'admin:exams_examsession_change' session_id %}">返回本场名单</a>
+{% endblock %}
