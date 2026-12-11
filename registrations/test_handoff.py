@@ -17,7 +17,7 @@ from .models import Registration
 from .tests import RegistrationFixtures
 
 
-class HandoffTests(RegistrationFixtures, TransactionTestCase):
+class HandoffFixtures(RegistrationFixtures):
     def enroll(self, name, session=None, **attrs):
         profile, client = self.student(name, **attrs)
         session = session or self.exam
@@ -36,6 +36,18 @@ class HandoffTests(RegistrationFixtures, TransactionTestCase):
     def row(self, record, status):
         return record.pk, record.student_id, record.sequence, status
 
+    def teacher_client(self, user):
+        user.is_staff = True
+        user.save()
+        user.user_permissions.add(Permission.objects.get(codename="view_examsession"))
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(user)
+        client.get(reverse("admin:login"))
+        client.get(reverse("admin:exams_examsession_changelist"))
+        return client
+
+
+class HandoffTests(HandoffFixtures, TransactionTestCase):
     def test_skips_all_ineligible_and_preserves_queue(self):
         self.exam.level = "doctoral"
         self.exam.save()
@@ -62,16 +74,6 @@ class HandoffTests(RegistrationFixtures, TransactionTestCase):
         self.assertEqual(self.roster(conflicting), [self.row(other_holder, "accepted"), self.row(revoked, "revoked")])
         holder.student.refresh_from_db()
         self.assertEqual(holder.student.absence_count, 0)
-
-    def teacher_client(self, user):
-        user.is_staff = True
-        user.save()
-        user.user_permissions.add(Permission.objects.get(codename="view_examsession"))
-        client = Client(enforce_csrf_checks=True)
-        client.force_login(user)
-        client.get(reverse("admin:login"))
-        client.get(reverse("admin:exams_examsession_changelist"))
-        return client
 
     def test_authorization_vacancy_and_stale_teacher_form(self):
         holder, student = self.enroll("original-holder")

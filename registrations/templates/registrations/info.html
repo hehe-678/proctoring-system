@@ -1,2 +1,3 @@
 <p>{{ session.location }} · {{ session.get_level_display }} · 标准学时 {{ session.standard_hours }}</p>
 <p>考试 {{ session.date|date:"Y-m-d" }} {{ session.start_time|time:"H:i" }}–{{ session.end_time|time:"H:i" }}，要求到场 {{ arrival|date:"Y-m-d H:i" }}</p>
+<p>{% if state == "started" %}已开考，报名已关闭。{% elif state == "full" %}名单已锁定，场次已满。{% elif state == "confirm" %}名单已锁定，仍有空缺。录用后无法变动。{% elif state == "waitlist" %}场次已满，可候补。{% else %}有空缺，可报名。{% endif %}</p>

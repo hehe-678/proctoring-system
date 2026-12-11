@@ -2,10 +2,12 @@
 {% block content %}
 {{ block.super }}
 {% if accepted %}
+  <p>当前录用者：{{ accepted.student.user }} · 场内序号 {{ accepted.sequence }}</p>
+{% if can_remove %}
 <form method="post" action="{% url 'admin:exams_examsession_remove' original.pk accepted.pk %}">
   {% csrf_token %}
-  <p>当前录用者：{{ accepted.student.user }} · 场内序号 {{ accepted.sequence }}</p>
   <button type="submit">移出该录用者</button>
 </form>
+{% endif %}
 {% endif %}
 {% endblock %}

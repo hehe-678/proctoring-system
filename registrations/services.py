@@ -1,8 +1,10 @@
 from datetime import datetime, timedelta
 
+from django.core import signing
 from django.db import OperationalError, connection, transaction
 from django.db.models import Max
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare
 
 from exams.models import ExamSession
 from training.models import TrainingAttempt
@@ -38,11 +40,36 @@ def overlapping_registrations(records, session):
             if arrival < end_at(record.session) and required_arrival(record.session) < end)
 
 
-def is_locked(session):
+def database_now():
     with connection.cursor() as cursor:
         cursor.execute("SELECT clock_timestamp()")
-        now = cursor.fetchone()[0]
-    return timezone.make_aware(start_at(session), timezone.get_default_timezone()) <= now + timedelta(hours=24)
+        return cursor.fetchone()[0]
+
+
+def phase(session, now):
+    start = timezone.make_aware(start_at(session), timezone.get_default_timezone())
+    if now >= start:
+        return "started"
+    if now >= start - timedelta(hours=24):
+        return "locked"
+    return "open"
+
+
+def confirmation(user, session):
+    return signing.Signer(salt="registrations.locked-vacancy").sign(f"{user.pk}:{session.pk}")
+
+
+def availability(session, occupied, now):
+    current = phase(session, now)
+    if current == "started":
+        return "started"
+    if current == "locked":
+        return "full" if occupied else "confirm"
+    return "waitlist" if occupied else "available"
+
+
+class ConfirmationRequired(RegistrationDenied):
+    pass
 
 
 def ineligible_reason(student, session):
@@ -58,14 +85,15 @@ def ineligible_reason(student, session):
     return None
 
 
-def revoke_conflicts(student, session):
+def revoke_conflicts(student, session, now):
     waitlisted = Registration.objects.filter(student=student, status=Registration.Status.WAITLISTED)
-    conflicts = [r.pk for r in overlapping_registrations(waitlisted, session)]
+    conflicts = [r.pk for r in overlapping_registrations(waitlisted, session)
+                 if phase(r.session, now) == "open"]
     waitlisted.filter(pk__in=conflicts).update(status=Registration.Status.REVOKED)
 
 
 @transaction.atomic
-def register(session_id, user):
+def register(session_id, user, token=None):
     session = ExamSession.objects.select_for_update().get(pk=session_id)
     try:
         student = StudentProfile.objects.select_for_update().get(user=user)
@@ -73,26 +101,35 @@ def register(session_id, user):
         raise RegistrationDenied("缺少学生档案，请联系管理员。")
 
     records = Registration.objects.filter(session=session)
+    now = database_now()
     existing = records.filter(student=student, status__in=[
         Registration.Status.ACCEPTED, Registration.Status.WAITLISTED,
     ]).first()
-    if existing:
+    occupied = records.filter(status=Registration.Status.ACCEPTED).exists()
+    state = availability(session, occupied, now)
+    confirmed = bool(token) and constant_time_compare(token, confirmation(user, session))
+    if existing and not (confirmed and existing.status == Registration.Status.WAITLISTED):
         return existing
-
-    if is_locked(session):
-        raise RegistrationDenied("该场次已结束常规报名。")
+    if state == "started":
+        raise RegistrationDenied("已开考，报名已关闭。")
+    if state == "full":
+        raise RegistrationDenied("名单已锁定，场次已满。")
     reason = ineligible_reason(student, session)
     if reason:
         raise RegistrationDenied(reason)
 
+    if state == "confirm" and not confirmed:
+        raise ConfirmationRequired("录用后无法变动。")
+    if existing:
+        existing.status = Registration.Status.ENDED
+        existing.save(update_fields=["status"])
     last = records.aggregate(last=Max("sequence"))["last"] or 0
-    occupied = records.filter(status=Registration.Status.ACCEPTED).exists()
     record = records.create(
         session=session, student=student, sequence=last + 1,
         status=Registration.Status.WAITLISTED if occupied else Registration.Status.ACCEPTED,
     )
     if not occupied:
-        revoke_conflicts(student, session)
+        revoke_conflicts(student, session, now)
     return record
 
 
@@ -123,7 +160,8 @@ def _handoff(session_id, record_id, user, as_publisher):
     queue = records.filter(status=Registration.Status.WAITLISTED)
     student_ids = {original.student_id, *queue.values_list("student_id", flat=True)}
     students = {s.pk: s for s in StudentProfile.objects.select_for_update().filter(pk__in=student_ids).order_by("pk")}
-    if is_locked(session):
+    now = database_now()
+    if phase(session, now) != "open":
         raise RegistrationDenied("名单已锁定，无法退出或更换录用者。")
     successor = next((r for r in queue.order_by("sequence")
                       if not ineligible_reason(students[r.student_id], session)), None)
@@ -135,4 +173,4 @@ def _handoff(session_id, record_id, user, as_publisher):
     if successor:
         successor.status = Registration.Status.ACCEPTED
         successor.save(update_fields=["status"])
-        revoke_conflicts(students[successor.student_id], session)
+        revoke_conflicts(students[successor.student_id], session, now)

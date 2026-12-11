@@ -1,4 +1,4 @@
 {% extends "registrations/base.html" %}
 {% block content %}<h1>场次目录</h1>
-{% for session, arrival in sessions %}<article><h2><a href="{% url 'session_detail' session.pk %}">{{ session.name }}</a></h2>{% include "registrations/info.html" %}</article>
+{% for session, arrival, state in sessions %}<article><h2><a href="{% url 'session_detail' session.pk %}">{{ session.name }}</a></h2>{% include "registrations/info.html" %}</article>
 {% empty %}<p>暂无场次。</p>{% endfor %}{% endblock %}

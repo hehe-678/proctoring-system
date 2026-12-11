@@ -17,6 +17,7 @@ class Registration(models.Model):
     class Status(models.TextChoices):
         ACCEPTED = "accepted", "录用"
         WAITLISTED = "waitlisted", "候补"
+        ENDED = "ended", "候补结束（名单已锁定）"
         WITHDRAWN = "withdrawn", "已退出"
         REVOKED = "revoked", "候补已撤销（与录用场次冲突）"
 

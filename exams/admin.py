@@ -9,7 +9,7 @@ from django.template.response import TemplateResponse
 from django.urls import path
 from django.views.decorators.http import require_POST
 from registrations.models import Registration
-from registrations.services import HandoffBusy, RegistrationDenied, withdraw
+from registrations.services import HandoffBusy, RegistrationDenied, database_now, phase, withdraw
 from .models import ExamSession
 
 
@@ -55,6 +55,7 @@ class ExamSessionAdmin(admin.ModelAdmin):
 
     def render_change_form(self, request, context, add=False, change=False, form_url="", obj=None):
         if obj:
+            context["can_remove"] = phase(obj, database_now()) == "open"
             context["accepted"] = obj.registration_set.filter(status=Registration.Status.ACCEPTED).select_related("student__user").first()
         return super().render_change_form(request, context, add, change, form_url, obj)
 
