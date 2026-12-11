@@ -3,7 +3,8 @@ from django.contrib.auth.models import Permission
 from django.db import IntegrityError, connection, transaction
 from django.test import TestCase
 from django.urls import reverse
-from django.utils.html import strip_tags
+from django.utils import formats
+from django.utils.html import escape
 
 from .models import ExamSession
 
@@ -46,10 +47,9 @@ class PublishingTests(TestCase):
             self.assertContains(self.client.get(self.list_url), name)
             url = reverse("admin:exams_examsession_change", args=[obj.pk])
             detail = self.client.get(url)
-            for fieldset in detail.context["adminform"]:
-                for line in fieldset:
-                    for field in line:
-                        self.assertContains(detail, strip_tags(str(field.contents())), html=False)
+            for expected in (formats.date_format(obj.date), formats.time_format(obj.start_time),
+                             formats.time_format(obj.end_time), "15", "1"):
+                self.assertContains(detail, f'<div class="readonly">{escape(expected)}</div>', html=True)
             self.assertEqual(set(detail.context["adminform"].readonly_fields), {
                 "name", "date", "start_time", "end_time", "location", "arrival_minutes",
                 "level", "publisher", "standard_hours", "student_places",
@@ -62,8 +62,9 @@ class PublishingTests(TestCase):
         self.client.post(self.add_url, self.data)
         obj = ExamSession.objects.get()
         self.assertEqual(connection.vendor, "postgresql")
-        with self.assertRaises(IntegrityError), transaction.atomic():
-            ExamSession.objects.filter(pk=obj.pk).update(standard_units=3)
+        for invalid_units in (0, 3):
+            with self.subTest(units=invalid_units), self.assertRaises(IntegrityError), transaction.atomic():
+                ExamSession.objects.filter(pk=obj.pk).update(standard_units=invalid_units)
         obj.refresh_from_db()
         self.assertEqual(obj.standard_units, 2)
         self.client.logout()

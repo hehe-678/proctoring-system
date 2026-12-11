@@ -27,6 +27,7 @@ class ExamSession(models.Model):
 
     class Meta:
         constraints = [
+            models.CheckConstraint(condition=models.Q(standard_units__gte=2), name="exam_min_units"),
             models.CheckConstraint(condition=Exact(Mod("standard_units", 2), 0), name="exam_even_units"),
             models.CheckConstraint(condition=models.Q(student_places=1), name="exam_one_place"),
             models.CheckConstraint(condition=models.Q(end_time__gt=models.F("start_time")), name="exam_time_order"),
