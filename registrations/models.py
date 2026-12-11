@@ -17,6 +17,7 @@ class Registration(models.Model):
     class Status(models.TextChoices):
         ACCEPTED = "accepted", "录用"
         WAITLISTED = "waitlisted", "候补"
+        REVOKED = "revoked", "候补已撤销（与录用场次冲突）"
 
     session = models.ForeignKey("exams.ExamSession", on_delete=models.PROTECT)
     student = models.ForeignKey(StudentProfile, on_delete=models.PROTECT)

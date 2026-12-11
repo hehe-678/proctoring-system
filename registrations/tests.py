@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import date, time, timedelta
+from importlib import import_module
 from threading import Barrier, Event
 from unittest.mock import patch
 
@@ -128,6 +129,77 @@ class StudentRegistrationTests(RegistrationFixtures, TestCase):
                 Registration.objects.create(session=self.exam, student=student, sequence=sequence, status=status)
 
 
+class CrossSessionWaitlistTests(RegistrationFixtures, TransactionTestCase):
+    def test_upgrade_reconciles_existing_conflicts(self):
+        student, _ = self.student("legacy")
+        other, _ = self.student("other")
+        overlapping = self.session("提前到场", start_time=time(10), end_time=time(11))
+        touching = self.session("恰好衔接", start_time=time(10, 15), end_time=time(11))
+        for session, owner, status, sequence in [
+            (self.exam, student, "accepted", 1), (overlapping, student, "waitlisted", 3),
+            (overlapping, other, "waitlisted", 4), (touching, student, "waitlisted", 2),
+        ]:
+            Registration.objects.create(session=session, student=owner, status=status, sequence=sequence)
+        migration = import_module("registrations.migrations.0002_revoked_waitlist_status")
+        with connection.cursor() as cursor:
+            cursor.execute(migration.RECONCILE_WAITLISTS)
+        self.assertEqual(list(Registration.objects.order_by("pk").values_list("status", "sequence")),
+                         [("accepted", 1), ("revoked", 3), ("waitlisted", 4), ("waitlisted", 2)])
+
+    def test_direct_acceptance_revokes_only_overlapping_waitlists(self):
+        overlapping = self.session("提前到场重叠", start_time=time(10), end_time=time(11))
+        touching = self.session("首尾相接", start_time=time(10, 15), end_time=time(11))
+        vacancy = self.session("空缺录用")
+        sessions = [self.exam, overlapping, touching]
+        student, client = self.student("applicant")
+        for index, session in enumerate(sessions):
+            # 每场使用不同的录用者；另外两名候补排在目标学生的前后。
+            _, holder = self.student(f"holder-{index}")
+            _, ahead = self.student(f"ahead-{index}")
+            _, behind = self.student(f"behind-{index}")
+            for actor in (holder, ahead, client, behind):
+                self.assertEqual(self.apply(actor, session).status_code, 302)
+
+        mine = Registration.objects.filter(student=student)
+        for session in sessions:
+            record = mine.get(session=session)
+            self.assertEqual((record.status, record.sequence), ("waitlisted", 3))
+        others = Registration.objects.exclude(student=student).order_by("session_id", "sequence")
+        fields = ("pk", "session_id", "student_id", "status", "sequence")
+        before = list(others.values_list(*fields))
+        originals = {r.session_id: r.pk for r in mine.all()}
+
+        response = self.apply(client, vacancy)
+        self.assertEqual(response.status_code, 302)
+        self.assertContains(client.get(response.url), "录用 · 场内序号 1")
+        self.assertEqual(mine.get(status="accepted").session_id, vacancy.pk)
+        for session in sessions:
+            record = mine.get(session=session)
+            expected = "waitlisted" if session == touching else "revoked"
+            self.assertEqual((record.pk, record.status, record.sequence), (originals[session.pk], expected, 3))
+        self.assertEqual(list(others.values_list(*fields)), before)
+        self.assertContains(self.apply(client, self.exam), "时间重叠", status_code=400)
+
+    def test_cleanup_failure_rolls_back_acceptance_and_revocation(self):
+        _, holder = self.student("holder")
+        student, client = self.student("candidate")
+        self.assertEqual(self.apply(holder, self.exam).status_code, 302)
+        self.assertEqual(self.apply(client, self.exam).status_code, 302)
+        vacancy = self.session("空缺")
+
+        def fail_after_cleanup(execute, sql, params, many, context):
+            result = execute(sql, params, many, context)
+            if sql.startswith('UPDATE "registrations_registration"'):
+                raise RuntimeError("候补撤销后注入异常")
+            return result
+
+        with connection.execute_wrapper(fail_after_cleanup), self.assertRaisesMessage(RuntimeError, "注入异常"):
+            self.apply(client, vacancy)
+        original = Registration.objects.get(student=student)
+        self.assertEqual((original.session_id, original.status, original.sequence),
+                         (self.exam.pk, "waitlisted", 2))
+
+
 class ConcurrentRegistrationTests(RegistrationFixtures, TransactionTestCase):
     def setUp(self):
         super().setUp()
@@ -199,6 +271,40 @@ class ConcurrentRegistrationTests(RegistrationFixtures, TransactionTestCase):
 
     def test_simultaneous_requests(self):
         self.exercise(False)
+
+    def test_racing_waitlist_and_acceptance(self):
+        student, first = self.applicants[0]
+        _, holder = self.applicants[1]
+        second = Client(enforce_csrf_checks=True)
+        second.force_login(student.user)
+        for waitlist_first in (True, False):
+            offset = timedelta(days=int(waitlist_first))
+            full = self.session("满额", date=self.exam.date + offset)
+            vacant = self.session("空缺", date=full.date)
+            self.assertEqual(self.apply(holder, full).status_code, 302)
+            sessions = (full, vacant) if waitlist_first else (vacant, full)
+            forms = (self.form(first, sessions[0]), self.form(second, sessions[1]))
+            barrier = Barrier(2, timeout=15)
+            release = Event()
+
+            def delayed_lock():
+                barrier.wait()
+                self.assertTrue(release.wait(15))
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                delayed = pool.submit(self.submit, second, forms[1], delayed_lock)
+                try:
+                    lead = pool.submit(self.submit, first, forms[0], barrier.wait).result(timeout=20)
+                finally:
+                    release.set()
+                tail = delayed.result(timeout=20)
+            self.assertNotEqual(lead[1], tail[1])
+            self.assertEqual(lead[0].status_code, 302)
+            self.assertEqual(tail[0].status_code, 302 if waitlist_first else 400)
+            mine = Registration.objects.filter(student=student)
+            self.assertEqual(mine.get(session=vacant).status, "accepted")
+            self.assertEqual(list(mine.filter(session=full).values_list("status", flat=True)),
+                             ["revoked"] if waitlist_first else [])
 
     def double_click(self, profile, client, status, sequence):
         form = self.form(client, self.exam)

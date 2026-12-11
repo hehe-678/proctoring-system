@@ -29,7 +29,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 # - Retrospective appends its action items to action_items; the status view surfaces open ones
 generated: 12-11-2026 18:52
-last_updated: 12-12-2026 03:37
+last_updated: 12-12-2026 03:50
 project: proctoring-system
 project_key: NOKEY
 tracking_system: file-system
@@ -43,7 +43,7 @@ development_status:
   epic-2: in-progress
   2-1-合格学生报名并取得席位或候补顺序: done
   2-2-学生重提报名时保留原结果: done
-  2-3-学生候补重叠场次并最多承担一场: ready-for-dev
+  2-3-学生候补重叠场次并最多承担一场: review
   2-4-学生合规退出-教师处理空缺: ready-for-dev
   2-5-学生在锁定期报名空缺场次: ready-for-dev
   2-6-教师取消整场-学生释放占用并可重新报名: ready-for-dev
