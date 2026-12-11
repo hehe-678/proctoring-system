@@ -4,8 +4,9 @@ from threading import Barrier, Event
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.contrib import admin
 from django.db import IntegrityError, connection, connections, transaction
-from django.test import Client, TestCase, TransactionTestCase
+from django.test import Client, RequestFactory, TestCase, TransactionTestCase
 from django.urls import reverse
 
 from exams.models import ExamSession
@@ -49,6 +50,15 @@ class RegistrationFixtures:
 
 
 class StudentRegistrationTests(RegistrationFixtures, TestCase):
+    def test_profile_admin_preserves_result_owner(self):
+        profile, client = self.student("owner")
+        self.apply(client, self.exam)
+        profile_admin = admin.site.get_model_admin(StudentProfile)
+        request = RequestFactory().get("/")
+        request.user = self.teacher
+        self.assertIn("user", profile_admin.get_form(request).base_fields)
+        self.assertNotIn("user", profile_admin.get_form(request, profile).base_fields)
+
     def test_student_workflow_and_private_results(self):
         student, client = self.student("master")
         other, second = self.student("doctor", level="doctoral")
@@ -124,19 +134,25 @@ class ConcurrentRegistrationTests(RegistrationFixtures, TransactionTestCase):
 
     def submit(self, client, form, before_lock):
         pids = []
+        locked_tables = []
 
         def observe(execute, sql, params, many, context):
             if "FOR UPDATE" in sql and '"exams_examsession"' in sql:
                 pids.append(context["connection"].connection.info.backend_pid)
                 before_lock()
-            return execute(sql, params, many, context)
+            result = execute(sql, params, many, context)
+            if "FOR UPDATE" in sql:
+                for model in (ExamSession, StudentProfile):
+                    if connection.ops.quote_name(model._meta.db_table) in sql:
+                        locked_tables.append(model._meta.db_table)
+            return result
 
         try:
             with connection.execute_wrapper(observe):
                 response = client.post(*form)
-            self.assertEqual(response.status_code, 302)
             self.assertEqual(len(pids), 1)
-            return response.url, pids[0]
+            self.assertEqual(locked_tables, [ExamSession._meta.db_table, StudentProfile._meta.db_table])
+            return response, pids[0]
         finally:
             connections.close_all()
 
@@ -173,7 +189,9 @@ class ConcurrentRegistrationTests(RegistrationFixtures, TransactionTestCase):
         self.assertCountEqual([r.student_id for r in records], [p.pk for p, _ in self.applicants])
         if reverse_order:
             self.assertEqual(records[0].student_id, self.applicants[1][0].pk)
-        for (profile, client), (url, _) in zip(self.applicants, results):
+        for (profile, client), (response, _) in zip(self.applicants, results):
+            self.assertEqual(response.status_code, 302)
+            url = response.url
             record = next(r for r in records if r.student_id == profile.pk)
             self.assertEqual(url, reverse("registration_result", args=[record.pk]))
             self.assertContains(client.get(url), f"{record.get_status_display()} · 场内序号 {record.sequence}")
@@ -183,3 +201,25 @@ class ConcurrentRegistrationTests(RegistrationFixtures, TransactionTestCase):
 
     def test_later_request_acquires_lock_first(self):
         self.exercise(True)
+
+    def test_same_student_concurrently_applies_to_overlapping_sessions(self):
+        student, client = self.applicants[0]
+        other_client = Client(enforce_csrf_checks=True)
+        other_client.force_login(student.user)
+        other_exam = self.session("重叠空场")
+        requests = [(client, self.form(client, self.exam)),
+                    (other_client, self.form(other_client, other_exam))]
+        barrier = Barrier(2, timeout=15)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(self.submit, actor, form, barrier.wait) for actor, form in requests]
+            results = [future.result(timeout=20) for future in futures]
+
+        self.assertNotEqual(results[0][1], results[1][1])
+        self.assertCountEqual([response.status_code for response, _ in results], [302, 400])
+        winner = Registration.objects.get(student=student)
+        self.assertEqual((winner.status, winner.sequence), ("accepted", 1))
+        for exam, (response, _) in zip((self.exam, other_exam), results):
+            if response.status_code == 302:
+                self.assertEqual(winner.session_id, exam.pk)
+            else:
+                self.assertContains(response, "时间重叠", status_code=400)
