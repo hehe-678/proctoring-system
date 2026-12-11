@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone as datetime_timezone
 
 from django.core import signing
 from django.db import OperationalError, connection, transaction
@@ -47,7 +47,7 @@ def database_now():
 
 
 def phase(session, now):
-    start = timezone.make_aware(start_at(session), timezone.get_default_timezone())
+    start = timezone.make_aware(start_at(session), timezone.get_default_timezone()).astimezone(datetime_timezone.utc)
     if now >= start:
         return "started"
     if now >= start - timedelta(hours=24):
@@ -70,6 +70,15 @@ def availability(session, occupied, now):
 
 class ConfirmationRequired(RegistrationDenied):
     pass
+
+
+def lock_handoff_records(session, student_ids, original_id=None):
+    # 场次与学生已锁定。提前取得可能更新的报名行锁，避免写入时等锁跨界。
+    waitlisted = Registration.objects.filter(student_id__in=student_ids, status=Registration.Status.WAITLISTED)
+    ids = [r.pk for r in overlapping_registrations(waitlisted, session)]
+    if original_id is not None:
+        ids.append(original_id)
+    list(Registration.objects.filter(pk__in=ids).order_by("pk").select_for_update().values_list("pk", flat=True))
 
 
 def ineligible_reason(student, session):
@@ -101,11 +110,13 @@ def register(session_id, user, token=None):
         raise RegistrationDenied("缺少学生档案，请联系管理员。")
 
     records = Registration.objects.filter(session=session)
-    now = database_now()
     existing = records.filter(student=student, status__in=[
         Registration.Status.ACCEPTED, Registration.Status.WAITLISTED,
     ]).first()
     occupied = records.filter(status=Registration.Status.ACCEPTED).exists()
+    if not occupied:
+        lock_handoff_records(session, [student.pk])
+    now = database_now()
     state = availability(session, occupied, now)
     confirmed = bool(token) and constant_time_compare(token, confirmation(user, session))
     if existing and not (confirmed and existing.status == Registration.Status.WAITLISTED):
@@ -160,6 +171,7 @@ def _handoff(session_id, record_id, user, as_publisher):
     queue = records.filter(status=Registration.Status.WAITLISTED)
     student_ids = {original.student_id, *queue.values_list("student_id", flat=True)}
     students = {s.pk: s for s in StudentProfile.objects.select_for_update().filter(pk__in=student_ids).order_by("pk")}
+    lock_handoff_records(session, student_ids, original.pk)
     now = database_now()
     if phase(session, now) != "open":
         raise RegistrationDenied("名单已锁定，无法退出或更换录用者。")

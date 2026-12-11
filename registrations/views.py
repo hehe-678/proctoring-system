@@ -1,5 +1,6 @@
 from django.contrib.auth.decorators import login_required
 from django.db.models import Exists, OuterRef
+from django.db.models.functions import Now
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
@@ -15,14 +16,13 @@ from .services import (
 
 def sessions_with_capacity():
     occupied = Registration.objects.filter(session_id=OuterRef("pk"), status=Registration.Status.ACCEPTED)
-    return ExamSession.objects.annotate(occupied=Exists(occupied))
+    return ExamSession.objects.annotate(observed_at=Now(), occupied=Exists(occupied))
 
 
 @login_required
 def catalog(request):
-    now = database_now()
     sessions = sessions_with_capacity().order_by("date", "start_time", "pk")
-    rows = ((s, required_arrival(s), availability(s, s.occupied, now)) for s in sessions)
+    rows = ((s, required_arrival(s), availability(s, s.occupied, s.observed_at)) for s in sessions)
     return render(request, "registrations/catalog.html", {"sessions": rows})
 
 
@@ -33,7 +33,7 @@ def session_detail(request, pk):
 
 def render_session(request, pk, error=None, status=200):
     session = get_object_or_404(sessions_with_capacity(), pk=pk)
-    state = availability(session, session.occupied, database_now())
+    state = availability(session, session.occupied, session.observed_at)
     own_record = session.registration_set.filter(student__user=request.user).order_by("-sequence").first()
     return render(request, "registrations/session.html", {
         "session": session, "arrival": required_arrival(session), "state": state,

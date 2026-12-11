@@ -1,6 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import datetime, time, timedelta, timezone as datetime_timezone
 from queue import Queue
 from threading import Barrier
 from time import monotonic, sleep
@@ -13,7 +13,7 @@ from django.utils import timezone
 
 from exams.models import ExamSession
 from . import services
-from .models import Registration, StudentProfile
+from .models import Registration
 from .test_handoff import HandoffFixtures
 
 
@@ -22,6 +22,9 @@ def clock_at(instant):
     def replace(execute, sql, params, many, context):
         if sql == "SELECT clock_timestamp()":
             return execute("SELECT %s::timestamptz", [instant], many, context)
+        if "STATEMENT_TIMESTAMP()" in sql:
+            sql = sql.replace("STATEMENT_TIMESTAMP()", "%s::timestamptz", 1)
+            params = (instant, *params)
         return execute(sql, params, many, context)
 
     with connection.execute_wrapper(replace):
@@ -72,6 +75,12 @@ class LockedVacancyTests(HandoffFixtures, TransactionTestCase):
                                 self.assertEqual("移出该录用者" in admin.content.decode(), is_open)
                                 result = owner.get(reverse("registration_result", args=[accepted.pk]))
                                 self.assertEqual("退出本场录用" in result.content.decode(), is_open)
+                                if not is_open:
+                                    for actor, endpoint in [(owner, "registration_withdraw"),
+                                                            (publisher, "admin:exams_examsession_remove")]:
+                                        url = reverse(endpoint, args=[exam.pk, accepted.pk])
+                                        self.assertContains(actor.post(url, self.payload(actor)), "名单已锁定", status_code=400)
+                                        self.assertEqual(self.roster(exam), initial)
                             response = client.post(apply, self.payload(client))
                             if closed:
                                 self.assertEqual(response.status_code, 400)
@@ -209,14 +218,14 @@ class LockedVacancyTests(HandoffFixtures, TransactionTestCase):
                 self.assertContains(response, "场次已满", status_code=400)
                 self.assertNotContains(response, 'name="confirmation"', status_code=400)
 
-    def blocked_post(self, actor, url, data, student, boundary):
+    def blocked_post(self, actor, url, data, locked_row, boundary):
         pids = Queue()
         actual_clock = services.database_now
         decisions = []
 
         def submit():
             def observe(execute, sql, params, many, context):
-                if "FOR UPDATE" in sql and StudentProfile._meta.db_table in sql:
+                if "FOR UPDATE" in sql and ExamSession._meta.db_table in sql:
                     pids.put(connection.connection.info.backend_pid)
                 return execute(sql, params, many, context)
 
@@ -233,7 +242,7 @@ class LockedVacancyTests(HandoffFixtures, TransactionTestCase):
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             with transaction.atomic():
-                StudentProfile.objects.select_for_update().get(pk=student.pk)
+                type(locked_row).objects.select_for_update().get(pk=locked_row.pk)
                 blocker = connection.connection.info.backend_pid
                 job = pool.submit(submit)
                 waiter = pids.get(timeout=10)
@@ -254,6 +263,62 @@ class LockedVacancyTests(HandoffFixtures, TransactionTestCase):
         self.assertTrue(decisions)
         self.assertGreaterEqual(decisions[0], boundary)
         return response
+
+    def test_handoff_waits_for_registration_before_clock(self):
+        holder, owner = self.enroll("holder")
+        successor, _ = self.enroll("successor")
+        url, data = self.withdrawal(owner, holder)
+        boundary = services.database_now() + timedelta(seconds=5)
+        start = timezone.localtime(boundary + timedelta(days=1))
+        ExamSession.objects.filter(pk=self.exam.pk).update(
+            date=start.date(), start_time=start.time(), end_time=start.time().max)
+        before = self.roster(self.exam)
+        response = self.blocked_post(owner, url, data, successor, boundary)
+        self.assertContains(response, "名单已锁定", status_code=400)
+        self.assertEqual(self.roster(self.exam), before)
+
+    def test_repeated_confirmation_returns_original_acceptance(self):
+        student, client = self.student("confirmed")
+        _, other = self.student("other")
+        detail = reverse("session_detail", args=[self.exam.pk])
+        url = reverse("registration_apply", args=[self.exam.pk])
+        start = timezone.make_aware(services.start_at(self.exam))
+        with clock_at(start - timedelta(hours=1)):
+            data = self.payload(client, confirmation=client.get(detail).context["confirmation"])
+            first = client.post(url, data)
+            row = Registration.objects.get(session=self.exam, student=student)
+            result = reverse("registration_result", args=[row.pk])
+            self.assertRedirects(first, result)
+            self.assertRedirects(client.post(url, data), result)
+            self.assertContains(client.get(result), "录用 · 场内序号 1")
+            self.assertContains(other.post(url, self.payload(other)), "场次已满", status_code=400)
+            self.assertEqual(self.roster(self.exam), [(row.pk, student.pk, 1, "accepted")])
+
+    def test_confirmation_waits_for_former_waitlist_before_clock(self):
+        profile, client = self.student("former-waiter")
+        old = Registration.objects.create(session=self.exam, student=profile, sequence=2, status="waitlisted")
+        detail = reverse("session_detail", args=[self.exam.pk])
+        url = reverse("registration_apply", args=[self.exam.pk])
+        with clock_at(timezone.make_aware(services.start_at(self.exam)) - timedelta(hours=1)):
+            data = self.payload(client, confirmation=client.get(detail).context["confirmation"])
+        boundary = services.database_now() + timedelta(seconds=5)
+        start = timezone.localtime(boundary)
+        ExamSession.objects.filter(pk=self.exam.pk).update(
+            date=start.date(), start_time=start.time(), end_time=start.time().max)
+        before = self.roster(self.exam)
+        response = self.blocked_post(client, url, data, old, boundary)
+        self.assertContains(response, "已开考", status_code=400)
+        self.assertEqual(self.roster(self.exam), before)
+
+    def test_lock_boundary_across_dst(self):
+        with self.settings(TIME_ZONE="America/Chicago"):
+            for month, day, start_utc_hour in [(3, 14, 17), (11, 7, 18)]:
+                start = datetime(2027, month, day, start_utc_hour, tzinfo=datetime_timezone.utc)
+                self.exam.date = start.date()
+                self.exam.start_time = time(12)
+                boundary = start - timedelta(hours=24)
+                for offset, expected in [(-1, "open"), (0, "locked"), (1, "locked")]:
+                    self.assertEqual(services.phase(self.exam, boundary + timedelta(microseconds=offset)), expected)
 
     def test_real_lock_waits(self):
         applicant, applicant_client = self.student("applicant")
