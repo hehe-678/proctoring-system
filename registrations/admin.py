@@ -9,4 +9,10 @@ class StudentProfileAdmin(admin.ModelAdmin):
     search_fields = ("user__username",)
 
     def get_readonly_fields(self, request, obj=None):
-        return ("user",) if obj is not None else ()
+        return ("user", "absence_count") if obj is not None else ()
+
+    def save_model(self, request, obj, form, change):
+        if change:
+            obj.save(update_fields=["level"])
+        else:
+            super().save_model(request, obj, form, change)

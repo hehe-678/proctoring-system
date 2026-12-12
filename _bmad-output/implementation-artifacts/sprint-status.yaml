@@ -29,7 +29,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 # - Retrospective appends its action items to action_items; the status view surfaces open ones
 generated: 12-11-2026 18:52
-last_updated: 12-12-2026 11:11
+last_updated: 12-12-2026 11:22
 project: proctoring-system
 project_key: NOKEY
 tracking_system: file-system
@@ -50,7 +50,7 @@ development_status:
   epic-2-retrospective: optional
 
   epic-3: in-progress
-  3-1-教师确认逐场出勤并认定本场学时: review
+  3-1-教师确认逐场出勤并认定本场学时: done
   3-2-学生按开考顺序取得首次缺席及下一场认定: ready-for-dev
   3-3-第二次缺席后分别处理未来报名: ready-for-dev
   3-4-教师更正事实-学生获得重算结果: ready-for-dev

@@ -4,6 +4,7 @@ from datetime import timedelta
 from threading import Barrier
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Permission
 from django.db import connection, connections
 from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
@@ -86,16 +87,33 @@ class AttendanceTests(AttendanceFixtures, TestCase):
         self.assertFalse(Attendance.objects.exists())
 
     def test_ineligible_records(self):
+        absent = self.data | {"arrival": "absent", "departure": "none"}
         with clock_at(self.end):
             for status in Registration.Status.values:
                 if status != Registration.Status.ACCEPTED:
                     Registration.objects.filter(pk=self.record.pk).update(status=status)
-                    self.assertEqual(self.publisher.post(self.url, self.data).status_code, 404)
+                    self.assertEqual(self.publisher.post(self.url, absent).status_code, 404)
             Registration.objects.filter(pk=self.record.pk).update(status=Registration.Status.ACCEPTED)
             self.exam.cancelled_at = self.end - timedelta(days=1)
             self.exam.save()
-            self.assertEqual(self.publisher.post(self.url, self.data).status_code, 400)
+            self.assertEqual(self.publisher.post(self.url, absent).status_code, 400)
         self.assertFalse(Attendance.objects.exists())
+        self.assertFalse(AttendanceCredit.objects.exists())
+        self.record.student.refresh_from_db()
+        self.assertEqual(self.record.student.absence_count, 0)
+
+    def test_stale_profile_form_preserves_confirmed_absence(self):
+        self.teacher.user_permissions.add(Permission.objects.get(codename="change_studentprofile"))
+        profile = self.record.student
+        url = reverse("admin:registrations_studentprofile_change", args=[profile.pk])
+        self.assertNotContains(self.publisher.get(url), 'name="absence_count"')
+        with clock_at(self.end):
+            absent = self.data | {"arrival": "absent", "departure": "none"}
+            self.assertEqual(self.publisher.post(self.url, absent).status_code, 302)
+        data = {"csrfmiddlewaretoken": self.data["csrfmiddlewaretoken"], "level": "doctoral", "absence_count": "0"}
+        self.assertEqual(self.publisher.post(url, data).status_code, 302)
+        profile.refresh_from_db()
+        self.assertEqual((profile.level, profile.absence_count), ("doctoral", 1))
 
     def test_invalid_notice_preserves_selections_and_requires_owner(self):
         data = self.data | {"arrival": "late", "advance_notice": "unknown"}
@@ -127,32 +145,75 @@ class AttendanceTests(AttendanceFixtures, TestCase):
 
 
 class ConcurrentAttendanceTests(AttendanceFixtures, TransactionTestCase):
-    def test_duplicate_absence_from_two_connections(self):
+    def submit_pair(self, submissions, lock_table):
         second = Client(enforce_csrf_checks=True)
         second.cookies = deepcopy(self.publisher.cookies)
         barrier = Barrier(2, timeout=15)
 
-        def submit(client):
+        def submit(client, submission):
+            url, data = submission
             pids = []
 
             def meet_at_session_lock(execute, sql, params, many, context):
-                if "FOR UPDATE" in sql and '"exams_examsession"' in sql:
+                if "FOR UPDATE" in sql and lock_table in sql:
                     pids.append(connection.connection.info.backend_pid)
                     barrier.wait()
                 return execute(sql, params, many, context)
 
             try:
                 with clock_at(self.end), connection.execute_wrapper(meet_at_session_lock):
-                    response = client.post(self.url, self.data | {"arrival": "absent", "departure": "none"})
-                self.assertEqual(response.status_code, 302)
+                    response = client.post(url, data)
                 self.assertEqual(len(pids), 1)
-                return pids[0]
+                return pids[0], response
             finally:
                 connections.close_all()
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            self.assertEqual(len(set(pool.map(submit, (self.publisher, second)))), 2)
+            results = list(pool.map(submit, (self.publisher, second), submissions))
+        self.assertNotEqual(results[0][0], results[1][0])
+        return [response for _, response in results]
+
+    def test_duplicate_absence_from_two_connections(self):
+        data = self.data | {"arrival": "absent", "departure": "none"}
+        responses = self.submit_pair([(self.url, data)] * 2, '"exams_examsession"')
+        self.assertEqual([r.status_code for r in responses], [302, 302])
         self.assertEqual(Attendance.objects.count(), 1)
         self.assertEqual(AttendanceCredit.objects.count(), 1)
         self.record.student.refresh_from_db()
         self.assertEqual(self.record.student.absence_count, 1)
+
+    def test_conflicting_confirmations_from_two_pages(self):
+        with clock_at(self.end):
+            for _ in range(2):
+                self.assertContains(self.publisher.get(self.detail), f'action="{self.url}"')
+        dual = self.data | {"arrival": "late", "departure": "early", "advance_notice": "on"}
+        submissions = [(self.url, self.data), (self.url, dual)]
+        responses = self.submit_pair(submissions, '"exams_examsession"')
+        self.assertCountEqual([r.status_code for r in responses], [302, 400])
+        index = next(i for i, r in enumerate(responses) if r.status_code == 302)
+        self.assertEqual(responses[index].url, self.detail)
+        facts = Attendance.objects.get()
+        credit = AttendanceCredit.objects.get(attendance=facts)
+        self.record.student.refresh_from_db()
+        expected = [("on_time", "finished", False, 6, "full", 0), ("late", "early", True, 0, "both", 1)][index]
+        self.assertEqual((facts.arrival, facts.departure, facts.advance_notice, credit.units,
+                          credit.reason, self.record.student.absence_count), expected)
+        denied = responses[1-index]
+        self.assertContains(denied, "该报名已确认出勤", status_code=400)
+        self.assertNotContains(denied, f'action="{self.url}"', status_code=400)
+        for page, status in [(denied, 400), (self.owner.get(self.result), 200)]:
+            self.assertContains(page, credit.get_reason_display(), status_code=status)
+            self.assertContains(page, f"认定学时：{credit.hours}", status_code=status)
+
+    def test_two_sessions_count_both_absences(self):
+        earlier = self.session("前一场", date=self.exam.date - timedelta(days=1))
+        self.assertEqual(self.apply(self.owner, earlier).status_code, 302)
+        previous = Registration.objects.get(session=earlier, student=self.record.student)
+        other_url = reverse("admin:exams_examsession_attendance", args=[earlier.pk, previous.pk])
+        absent = self.data | {"arrival": "absent", "departure": "none"}
+        responses = self.submit_pair([(url, absent) for url in (other_url, self.url)], '"registrations_studentprofile"')
+        self.assertEqual([r.status_code for r in responses], [302, 302])
+        self.assertCountEqual(AttendanceCredit.objects.filter(units=0, reason="absent")
+                              .values_list("attendance_id", flat=True), [previous.pk, self.record.pk])
+        self.record.student.refresh_from_db()
+        self.assertEqual(self.record.student.absence_count, 2)
