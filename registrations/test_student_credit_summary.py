@@ -1,4 +1,6 @@
-from datetime import timedelta
+import re
+from datetime import time, timedelta
+from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -58,6 +60,7 @@ class StudentCreditSummaryTests(AttendanceFixtures, TestCase):
         self.assert_credit(page, self.record, "开考时已到 · 早退", "认定学时：0.75 · 早退（半额）", 3)
         detail = self.detail_from(page, self.owner, self.record)
         for result in (page, detail):
+            self.assertContains(result, "标准学时 1.5")
             self.assertContains(result, f"{self.exam.date} 09:00–10:00 · 一号考场")
             self.assertContains(result, f"要求到场 {self.exam.date} 08:45")
             self.assertNotContains(result, "实际监考时长")
@@ -66,6 +69,45 @@ class StudentCreditSummaryTests(AttendanceFixtures, TestCase):
         _, client = self.student("尚未报名")
         page = self.summary_for(client, "0")
         self.assertContains(page, "暂无报名记录")
+
+    def test_only_pending_registrations(self):
+        student, client = self.student("仅有待确认记录")
+        afternoon = self.session("下午待确认", start_time=time(14), end_time=time(15))
+        morning = self.session("上午待确认")
+        for session in (afternoon, morning):
+            self.assertEqual(self.apply(client, session).status_code, 302)
+        page = self.summary_for(client, "0")
+        self.assertContains(page, "出勤待确认", count=2)
+        positions = []
+        for session in (morning, afternoon):
+            record = Registration.objects.get(student=student, session=session)
+            detail = self.detail_from(page, client, record)
+            self.assertContains(detail, "出勤待确认")
+            self.assertNotContains(detail, "认定学时：")
+            link = reverse("registration_result", args=[record.pk])
+            positions.append(page.content.index(f'href="{link}"'.encode()))
+        self.assertLess(*positions)
+
+    def test_total_equals_sum_of_displayed_detail_hours(self):
+        def displayed_hours(page, label):
+            values = re.findall(label + r"：([0-9]+(?:\.[0-9]+)?)", page.content.decode())
+            self.assertEqual(len(values), 1)
+            return Decimal(values[0])
+
+        def reconcile(expected):
+            page = self.owner.get(self.summary)
+            hours = [displayed_hours(self.detail_from(page, self.owner, record), "认定学时")
+                     for record in (self.late, self.record)]
+            self.assertEqual(hours, list(map(Decimal, expected)))
+            self.assertEqual(displayed_hours(page, "累计认定学时"), sum(hours))
+
+        reconcile(("0.25", "0.75"))
+        self.attest(self.publisher, self.record, "on_time", "finished", correct=True)
+        reconcile(("0.25", "1.5"))
+        self.attest(self.previous_publisher, self.late, "absent", "none", correct=True)
+        reconcile(("0", "0"))
+        self.attest(self.previous_publisher, self.late, "late", "finished", correct=True)
+        reconcile(("0.25", "1.5"))
 
     def test_correction_updates_summary_and_detail(self):
         self.summary_for(self.owner, "1")
@@ -134,5 +176,6 @@ class StudentCreditSummaryTests(AttendanceFixtures, TestCase):
             self.assertContains(catalog, "标准学时")
             for private in (self.record, self.late, record):
                 self.assertNotContains(catalog, reverse("registration_result", args=[private.pk]))
-            for label in ("累计认定学时", "认定学时：", "迟到（半额）", "早退（半额）", "独立学时学生"):
+            for label in ("累计认定学时", "认定学时：", "迟到（半额）", "早退（半额）",
+                          "开考后到场", "开考时已到", "完成全场", self.record.student.user.username, other.user.username):
                 self.assertNotContains(catalog, label)
