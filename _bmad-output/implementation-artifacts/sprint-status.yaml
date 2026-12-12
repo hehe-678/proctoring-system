@@ -35,7 +35,7 @@ project_key: NOKEY
 tracking_system: file-system
 story_location: _bmad-output/planning-artifacts/stories
 development_status:
-  epic-1: in-progress
+  epic-1: done
   1-1-学生通过培训取得跨学期资格: done
   1-2-教师发布一个学生名额的场次: done
   epic-1-retrospective: optional
