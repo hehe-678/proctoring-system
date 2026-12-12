@@ -1,0 +1,6 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<p><a href="{% url 'admin:exams_examsession_changelist' %}">返回本人场次列表</a></p>
+{% include "admin/exams/statistics_table.html" with heading="按学生汇总" label="学生" rows=student_rows only %}
+{% include "admin/exams/statistics_table.html" with heading="按培养层次汇总" label="培养层次" rows=level_rows only %}
+{% endblock %}

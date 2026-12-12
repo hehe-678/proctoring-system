@@ -3,12 +3,13 @@
 from django import forms
 from django.contrib import admin
 from django.core.exceptions import PermissionDenied
+from django.db.models import Count, Q, Sum
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
 from django.urls import path
 from django.views.decorators.http import require_POST
-from registrations.models import Attendance, Registration
+from registrations.models import Attendance, Registration, StudentProfile
 from registrations.services import HandoffBusy, RegistrationDenied, cancel_session, confirm_attendance, correct_attendance, database_now, phase, session_ended, withdraw
 from .models import ExamSession
 
@@ -45,6 +46,7 @@ class ExamSessionAdmin(admin.ModelAdmin):
 
     def get_urls(self):
         return [
+            path("statistics/", self.admin_site.admin_view(self.statistics), name="exams_examsession_statistics"),
             path("<int:session_id>/attendance/<int:pk>/", self.admin_site.admin_view(require_POST(self.attendance)),
                  name="exams_examsession_attendance"),
             path("<int:session_id>/attendance/<int:pk>/correct/", self.admin_site.admin_view(require_POST(self.attendance)),
@@ -55,6 +57,33 @@ class ExamSessionAdmin(admin.ModelAdmin):
                  name="exams_examsession_remove"),
             *super().get_urls(),
         ]
+
+    def statistics(self, request):
+        if not self.has_view_permission(request):
+            raise PermissionDenied
+        late = Q(attendance__arrival=Attendance.Arrival.LATE)
+        absent = Q(attendance__arrival=Attendance.Arrival.ABSENT) | (late & Q(attendance__departure=Attendance.Departure.EARLY))
+        students = Registration.objects.filter(
+            session__in=self.get_queryset(request).filter(cancelled_at__isnull=True),
+            status=Registration.Status.ACCEPTED, attendance__credit__isnull=False,
+        ).values("student_id", "student__user__username", "student__level").annotate(
+            units=Sum("attendance__credit__units"), late=Count("pk", filter=late),
+            absent=Count("pk", filter=absent),
+        ).order_by("student__user__username", "student_id")
+        student_rows = []
+        totals = {}
+        for row in students:
+            student_rows.append((row["student__user__username"], Decimal(row["units"]) / 4, row["late"], row["absent"]))
+            level = totals.setdefault(row["student__level"], {"units": 0, "late": 0, "absent": 0})
+            for metric in level:
+                level[metric] += row[metric]
+        level_rows = [
+            (label, Decimal(totals[key]["units"]) / 4, totals[key]["late"], totals[key]["absent"])
+            for key, label in StudentProfile._meta.get_field("level").choices if key in totals
+        ]
+        return TemplateResponse(request, "admin/exams/statistics.html", self.admin_site.each_context(request) | {
+            "title": "本人场次统计", "student_rows": student_rows, "level_rows": level_rows,
+        })
 
     def attendance(self, request, session_id, pk, correct=False):
         if not self.has_view_permission(request):

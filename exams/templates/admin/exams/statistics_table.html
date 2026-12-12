@@ -1,0 +1,11 @@
+<table>
+  <caption>{{ heading }}</caption>
+  <thead><tr><th>{{ label }}</th><th>认定学时</th><th>迟到次数</th><th>缺席次数</th></tr></thead>
+  <tbody>
+    {% for name, hours, late, absent in rows %}
+    <tr><th scope="row">{{ name }}</th><td>{{ hours }}</td><td>{{ late }}</td><td>{{ absent }}</td></tr>
+    {% empty %}
+    <tr><td colspan="4">暂无已认定的出勤记录。</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
