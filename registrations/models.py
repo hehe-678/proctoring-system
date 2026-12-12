@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.conf import settings
 from django.db import models
 
@@ -32,3 +34,46 @@ class Registration(models.Model):
             models.UniqueConstraint(fields=["session"], condition=models.Q(status="accepted"), name="registration_one_accepted"),
             models.UniqueConstraint(fields=["session", "student"], condition=models.Q(status__in=["accepted", "waitlisted"]), name="registration_one_active"),
         ]
+
+
+class Attendance(models.Model):
+    class Arrival(models.TextChoices):
+        ON_TIME = "on_time", "开考时已到"
+        LATE = "late", "开考后到场"
+        ABSENT = "absent", "全程未到"
+
+    class Departure(models.TextChoices):
+        FINISHED = "finished", "完成全场"
+        EARLY = "early", "早退"
+        NONE = "none", "未到场"
+
+    registration = models.OneToOneField(Registration, on_delete=models.PROTECT, primary_key=True)
+    arrival = models.CharField(max_length=8, choices=Arrival.choices)
+    departure = models.CharField(max_length=8, choices=Departure.choices)
+    advance_notice = models.BooleanField()
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(models.Q(arrival="absent", departure="none") |
+                           models.Q(arrival__in=["on_time", "late"], departure__in=["finished", "early"])),
+                name="attendance_consistent_facts",
+            )
+        ]
+
+
+class AttendanceCredit(models.Model):
+    class Reason(models.TextChoices):
+        FULL = "full", "正常履约（全额）"
+        LATE = "late", "迟到（半额）"
+        EARLY = "early", "早退（半额）"
+        ABSENT = "absent", "全程未到（缺席）"
+        BOTH = "both", "迟到且早退（缺席）"
+
+    attendance = models.OneToOneField(Attendance, on_delete=models.CASCADE, primary_key=True, related_name="credit")
+    units = models.PositiveIntegerField()
+    reason = models.CharField(max_length=8, choices=Reason.choices)
+
+    @property
+    def hours(self):
+        return Decimal(self.units) / 4

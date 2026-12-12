@@ -2,6 +2,11 @@
 {% block content %}<h1>我的报名</h1>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% for record in records %}<p>{{ record.session.name }} · {% if record.session.cancelled_at %}已取消 · {% endif %}{{ record.result_label }} · 场内序号 {{ record.sequence }}</p>
+{% if record.attendance %}
+  {% include "registrations/attendance.html" with facts=record.attendance only %}
+{% elif record.status == "accepted" and not record.session.cancelled_at %}
+  <p>出勤待确认</p>
+{% endif %}
 {% if record.can_withdraw %}
 <form method="post" action="{% url 'registration_withdraw' record.session_id record.pk %}">
   {% csrf_token %}<button type="submit">退出本场录用</button>

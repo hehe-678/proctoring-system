@@ -4,13 +4,23 @@ from django import forms
 from django.contrib import admin
 from django.core.exceptions import PermissionDenied
 from django.http import Http404
-from django.shortcuts import redirect
+from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
 from django.urls import path
 from django.views.decorators.http import require_POST
-from registrations.models import Registration
-from registrations.services import HandoffBusy, RegistrationDenied, cancel_session, database_now, phase, withdraw
+from registrations.models import Attendance, Registration
+from registrations.services import HandoffBusy, RegistrationDenied, cancel_session, confirm_attendance, database_now, phase, session_ended, withdraw
 from .models import ExamSession
+
+
+class AttendanceForm(forms.Form):
+    arrival = forms.ChoiceField(label="到场情况", choices=[("", "请选择到场情况"), *Attendance.Arrival.choices])
+    departure = forms.ChoiceField(label="离场情况", choices=[("", "请选择离场情况"), *Attendance.Departure.choices])
+    advance_notice = forms.TypedChoiceField(
+        label="事先告知情况", choices=[("", "未事先告知"), ("on", "已事先告知")],
+        coerce=bool, empty_value=False, required=False,
+        error_messages={"invalid_choice": "请选择有效的事先告知情况。"},
+    )
 
 
 class PublishForm(forms.ModelForm):
@@ -35,12 +45,32 @@ class ExamSessionAdmin(admin.ModelAdmin):
 
     def get_urls(self):
         return [
+            path("<int:session_id>/attendance/<int:pk>/", self.admin_site.admin_view(require_POST(self.attendance)),
+                 name="exams_examsession_attendance"),
             path("<int:session_id>/cancel/", self.admin_site.admin_view(require_POST(self.cancel)),
                  name="exams_examsession_cancel"),
             path("<int:session_id>/remove/<int:pk>/", self.admin_site.admin_view(require_POST(self.remove)),
                  name="exams_examsession_remove"),
             *super().get_urls(),
         ]
+
+    def attendance(self, request, session_id, pk):
+        if not self.has_view_permission(request):
+            raise PermissionDenied
+        form = AttendanceForm(request.POST)
+        try:
+            if form.is_valid():
+                confirm_attendance(session_id, pk, request.user, **form.cleaned_data)
+                return redirect("admin:exams_examsession_change", session_id)
+        except (ExamSession.DoesNotExist, Registration.DoesNotExist):
+            raise Http404
+        except RegistrationDenied as error:
+            form.add_error(None, str(error))
+        session = get_object_or_404(self.get_queryset(request), pk=session_id)
+        record = get_object_or_404(session.registration_set, pk=pk, status=Registration.Status.ACCEPTED)
+        return TemplateResponse(request, "admin/exams/attendance_error.html", self.admin_site.each_context(request) | {
+            "original": session, "accepted": record, "attendance_form": form,
+        }, status=400)
 
     def cancel(self, request, session_id):
         if not self.has_view_permission(request):
@@ -70,10 +100,13 @@ class ExamSessionAdmin(admin.ModelAdmin):
 
     def render_change_form(self, request, context, add=False, change=False, form_url="", obj=None):
         if obj:
-            current = phase(obj, database_now())
+            now = database_now()
+            current = phase(obj, now)
+            if session_ended(obj, now):
+                context['attendance_form'] = AttendanceForm()
             context["can_remove"] = current == "open"
             context["can_cancel"] = current in ("open", "locked")
-            roster = obj.registration_set.select_related("student__user").order_by("sequence")
+            roster = obj.registration_set.select_related("student__user", "attendance__credit").order_by("sequence")
             if current == "cancelled":
                 context["history"] = roster
             else:

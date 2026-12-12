@@ -58,7 +58,7 @@ def apply(request, pk):
 
 @login_required
 def results(request, pk=None):
-    records = Registration.objects.filter(student__user=request.user).select_related("session").order_by("session__date", "pk")
+    records = Registration.objects.filter(student__user=request.user).select_related("session", "attendance__credit").order_by("session__date", "pk")
     if pk is not None:
         records = [get_object_or_404(records, pk=pk)]
     return render_results(request, records)

@@ -1,0 +1,2 @@
+<p>出勤：{{ facts.get_arrival_display }} · {{ facts.get_departure_display }} · {{ facts.advance_notice|yesno:"已事先告知,未事先告知" }}</p>
+<p>认定学时：{{ facts.credit.hours }} · {{ facts.credit.get_reason_display }}</p>

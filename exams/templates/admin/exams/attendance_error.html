@@ -1,0 +1,6 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<h1>{{ original.name }} · {{ accepted.student.user }} 出勤确认</h1>
+{% include "admin/exams/attendance_form.html" %}
+<a href="{% url 'admin:exams_examsession_change' original.pk %}">返回场次详情</a>
+{% endblock %}

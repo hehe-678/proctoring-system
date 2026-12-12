@@ -9,7 +9,7 @@ from django.utils.crypto import constant_time_compare
 from exams.models import ExamSession
 from training.models import TrainingAttempt
 
-from .models import Registration, StudentProfile
+from .models import Attendance, AttendanceCredit, Registration, StudentProfile
 
 
 class RegistrationDenied(Exception):
@@ -212,3 +212,42 @@ def _handoff(session_id, record_id, user, as_publisher):
         successor.status = Registration.Status.ACCEPTED
         successor.save(update_fields=["status"])
         revoke_conflicts(students[successor.student_id], session, now)
+
+
+def session_ended(session, now):
+    return now >= timezone.make_aware(end_at(session), timezone.get_default_timezone())
+
+
+@transaction.atomic
+def confirm_attendance(session_id, record_id, publisher, arrival, departure, advance_notice):
+    session = publisher_sessions_for_update(publisher).get(pk=session_id)
+    record = session.registration_set.get(pk=record_id, status=Registration.Status.ACCEPTED)
+    student = StudentProfile.objects.select_for_update().get(pk=record.student_id)
+    if session.cancelled_at or not session_ended(session, database_now()):
+        raise RegistrationDenied("仅可确认已结束且未取消的场次。")
+    absent = arrival == Attendance.Arrival.ABSENT
+    if (arrival not in Attendance.Arrival.values or departure not in Attendance.Departure.values
+            or absent != (departure == Attendance.Departure.NONE)):
+        raise RegistrationDenied("请核对到场和离场情况。")
+    facts, created = Attendance.objects.get_or_create(
+        registration=record, defaults=dict(arrival=arrival, departure=departure, advance_notice=advance_notice))
+    if not created:
+        if (facts.arrival, facts.departure, facts.advance_notice) != (arrival, departure, advance_notice):
+            raise RegistrationDenied("该报名已确认出勤。")
+        return facts.credit
+
+    late = arrival == Attendance.Arrival.LATE
+    early = departure == Attendance.Departure.EARLY
+    reasons = AttendanceCredit.Reason
+    if absent or (late and early):
+        units = 0
+        reason = reasons.ABSENT if absent else reasons.BOTH
+        student.absence_count += 1
+        student.save(update_fields=["absence_count"])
+    elif late or early:
+        units = session.standard_units // 2
+        reason = reasons.LATE if late else reasons.EARLY
+    else:
+        units = session.standard_units
+        reason = reasons.FULL
+    return AttendanceCredit.objects.create(attendance=facts, units=units, reason=reason)
