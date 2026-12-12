@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.contrib.auth.decorators import login_required
 from django.db.models import Exists, OuterRef
 from django.db.models.functions import Now
@@ -58,20 +60,30 @@ def apply(request, pk):
 
 @login_required
 def results(request, pk=None):
-    records = Registration.objects.filter(student__user=request.user).select_related("session", "attendance__credit").order_by("session__date", "pk")
+    records = Registration.objects.filter(student__user=request.user).select_related(
+        "session", "attendance__credit",
+    ).order_by("session__date", "session__start_time", "pk")
     if pk is not None:
         records = [get_object_or_404(records, pk=pk)]
-    return render_results(request, records)
+    return render_results(request, records, summary=pk is None)
 
 
-def render_results(request, records, error=None, status=200):
+def render_results(request, records, error=None, status=200, *, summary=False):
     now = database_now()
+    total_units = 0
     for record in records:
         current = phase(record.session, now)
+        record.arrival_at = required_arrival(record.session)
         record.can_withdraw = current == "open" and record.status == Registration.Status.ACCEPTED
         record.result_label = (Registration.Status.ENDED.label if current in ("locked", "started") and record.status == Registration.Status.WAITLISTED
                                else record.get_status_display())
-    return render(request, "registrations/results.html", {"records": records, "error": error}, status=status)
+        if summary and record.status == Registration.Status.ACCEPTED and not record.session.cancelled_at:
+            facts = getattr(record, "attendance", None)
+            if facts:
+                total_units += facts.credit.units
+    return render(request, "registrations/results.html", {
+        "records": records, "error": error, "summary": summary, "total_hours": Decimal(total_units) / 4,
+    }, status=status)
 
 
 @login_required
