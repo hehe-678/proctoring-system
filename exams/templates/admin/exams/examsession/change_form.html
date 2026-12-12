@@ -1,6 +1,15 @@
 {% extends "admin/change_form.html" %}
 {% block content %}
 {{ block.super }}
+{% if can_cancel %}
+<form method="post" action="{% url 'admin:exams_examsession_cancel' original.pk %}">
+  {% csrf_token %}<button type="submit">取消整场考试</button>
+</form>
+{% elif original.cancelled_at %}
+<h2>已取消 · 原报名名单</h2>
+<ul>{% for record in history %}<li>{{ record.student.user }} · {{ record.get_status_display }} · 场内序号 {{ record.sequence }}</li>
+{% empty %}<li>暂无报名记录。</li>{% endfor %}</ul>
+{% endif %}
 {% if accepted %}
   <p>当前录用者：{{ accepted.student.user }} · 场内序号 {{ accepted.sequence }}</p>
 {% if can_remove %}

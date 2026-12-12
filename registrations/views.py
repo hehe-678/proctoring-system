@@ -67,9 +67,9 @@ def results(request, pk=None):
 def render_results(request, records, error=None, status=200):
     now = database_now()
     for record in records:
-        locked = phase(record.session, now) != "open"
-        record.can_withdraw = not locked and record.status == Registration.Status.ACCEPTED
-        record.result_label = (Registration.Status.ENDED.label if locked and record.status == Registration.Status.WAITLISTED
+        current = phase(record.session, now)
+        record.can_withdraw = current == "open" and record.status == Registration.Status.ACCEPTED
+        record.result_label = (Registration.Status.ENDED.label if current in ("locked", "started") and record.status == Registration.Status.WAITLISTED
                                else record.get_status_display())
     return render(request, "registrations/results.html", {"records": records, "error": error}, status=status)
 

@@ -31,7 +31,55 @@ def clock_at(instant):
         yield
 
 
-class LockedVacancyTests(HandoffFixtures, TransactionTestCase):
+class BlockedPostFixture:
+    def blocked_post(self, actor, url, data, locked_row, boundary):
+        pids = Queue()
+        actual_clock = services.database_now
+        decisions = []
+
+        def submit():
+            def observe(execute, sql, params, many, context):
+                if "FOR UPDATE" in sql and ExamSession._meta.db_table in sql:
+                    pids.put(connection.connection.info.backend_pid)
+                return execute(sql, params, many, context)
+
+            def read_clock():
+                instant = actual_clock()
+                decisions.append(instant)
+                return instant
+
+            try:
+                with connection.execute_wrapper(observe), patch.object(services, "database_now", read_clock):
+                    return actor.post(url, data)
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction.atomic():
+                type(locked_row).objects.select_for_update().get(pk=locked_row.pk)
+                blocker = connection.connection.info.backend_pid
+                job = pool.submit(submit)
+                waiter = pids.get(timeout=10)
+                self.assertNotEqual(waiter, blocker)
+                with connection.cursor() as cursor:
+                    deadline = monotonic() + 10
+                    while monotonic() < deadline:
+                        cursor.execute("SELECT pg_blocking_pids(%s), clock_timestamp()", [waiter])
+                        blockers, instant = cursor.fetchone()
+                        if blocker in blockers:
+                            break
+                        sleep(0.01)
+                    self.assertIn(blocker, blockers)
+                    self.assertLess(instant, boundary)
+                    self.assertEqual(decisions, [])
+                    cursor.execute("SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM (%s - clock_timestamp()))))", [boundary])
+            response = job.result(timeout=15)
+        self.assertTrue(decisions)
+        self.assertGreaterEqual(decisions[0], boundary)
+        return response
+
+
+class LockedVacancyTests(BlockedPostFixture, HandoffFixtures, TransactionTestCase):
     def payload(self, client, **extra):
         return {"csrfmiddlewaretoken": client.cookies["csrftoken"].value, **extra}
 
@@ -217,52 +265,6 @@ class LockedVacancyTests(HandoffFixtures, TransactionTestCase):
             else:
                 self.assertContains(response, "场次已满", status_code=400)
                 self.assertNotContains(response, 'name="confirmation"', status_code=400)
-
-    def blocked_post(self, actor, url, data, locked_row, boundary):
-        pids = Queue()
-        actual_clock = services.database_now
-        decisions = []
-
-        def submit():
-            def observe(execute, sql, params, many, context):
-                if "FOR UPDATE" in sql and ExamSession._meta.db_table in sql:
-                    pids.put(connection.connection.info.backend_pid)
-                return execute(sql, params, many, context)
-
-            def read_clock():
-                instant = actual_clock()
-                decisions.append(instant)
-                return instant
-
-            try:
-                with connection.execute_wrapper(observe), patch.object(services, "database_now", read_clock):
-                    return actor.post(url, data)
-            finally:
-                connections.close_all()
-
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            with transaction.atomic():
-                type(locked_row).objects.select_for_update().get(pk=locked_row.pk)
-                blocker = connection.connection.info.backend_pid
-                job = pool.submit(submit)
-                waiter = pids.get(timeout=10)
-                self.assertNotEqual(waiter, blocker)
-                with connection.cursor() as cursor:
-                    deadline = monotonic() + 10
-                    while monotonic() < deadline:
-                        cursor.execute("SELECT pg_blocking_pids(%s), clock_timestamp()", [waiter])
-                        blockers, instant = cursor.fetchone()
-                        if blocker in blockers:
-                            break
-                        sleep(0.01)
-                    self.assertIn(blocker, blockers)
-                    self.assertLess(instant, boundary)
-                    self.assertEqual(decisions, [])
-                    cursor.execute("SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM (%s - clock_timestamp()))))", [boundary])
-            response = job.result(timeout=15)
-        self.assertTrue(decisions)
-        self.assertGreaterEqual(decisions[0], boundary)
-        return response
 
     def test_handoff_waits_for_registration_before_clock(self):
         holder, owner = self.enroll("holder")

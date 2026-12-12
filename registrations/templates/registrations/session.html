@@ -2,4 +2,4 @@
 {% block content %}<h1>{{ session.name }}</h1>{% include "registrations/info.html" %}
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if own_record %}<p><a href="{% url 'registration_result' own_record.pk %}">查看本人报名结果</a></p>{% endif %}
-{% if not error and state != "full" and state != "started" %}<form method="post" action="{% url 'registration_apply' session.pk %}">{% csrf_token %}{% if confirmation %}<input type="hidden" name="confirmation" value="{{ confirmation }}"><button>确认报名</button>{% else %}<button>报名</button>{% endif %}</form>{% endif %}{% endblock %}
+{% if not error and state != "full" and state != "started" and state != "cancelled" %}<form method="post" action="{% url 'registration_apply' session.pk %}">{% csrf_token %}{% if confirmation %}<input type="hidden" name="confirmation" value="{{ confirmation }}"><button>确认报名</button>{% else %}<button>报名</button>{% endif %}</form>{% endif %}{% endblock %}

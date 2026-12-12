@@ -9,7 +9,7 @@ from django.template.response import TemplateResponse
 from django.urls import path
 from django.views.decorators.http import require_POST
 from registrations.models import Registration
-from registrations.services import HandoffBusy, RegistrationDenied, database_now, phase, withdraw
+from registrations.services import HandoffBusy, RegistrationDenied, cancel_session, database_now, phase, withdraw
 from .models import ExamSession
 
 
@@ -35,10 +35,25 @@ class ExamSessionAdmin(admin.ModelAdmin):
 
     def get_urls(self):
         return [
+            path("<int:session_id>/cancel/", self.admin_site.admin_view(require_POST(self.cancel)),
+                 name="exams_examsession_cancel"),
             path("<int:session_id>/remove/<int:pk>/", self.admin_site.admin_view(require_POST(self.remove)),
                  name="exams_examsession_remove"),
             *super().get_urls(),
         ]
+
+    def cancel(self, request, session_id):
+        if not self.has_view_permission(request):
+            raise PermissionDenied
+        try:
+            cancel_session(session_id, request.user)
+        except ExamSession.DoesNotExist:
+            raise Http404
+        except RegistrationDenied as error:
+            return TemplateResponse(request, "admin/exams/handoff_error.html",
+                                    self.admin_site.each_context(request) | {"error": str(error), "session_id": session_id},
+                                    status=400)
+        return redirect("admin:exams_examsession_change", session_id)
 
     def remove(self, request, session_id, pk):
         if not self.has_view_permission(request):
@@ -55,8 +70,14 @@ class ExamSessionAdmin(admin.ModelAdmin):
 
     def render_change_form(self, request, context, add=False, change=False, form_url="", obj=None):
         if obj:
-            context["can_remove"] = phase(obj, database_now()) == "open"
-            context["accepted"] = obj.registration_set.filter(status=Registration.Status.ACCEPTED).select_related("student__user").first()
+            current = phase(obj, database_now())
+            context["can_remove"] = current == "open"
+            context["can_cancel"] = current in ("open", "locked")
+            roster = obj.registration_set.select_related("student__user").order_by("sequence")
+            if current == "cancelled":
+                context["history"] = roster
+            else:
+                context["accepted"] = roster.filter(status=Registration.Status.ACCEPTED).first()
         return super().render_change_form(request, context, add, change, form_url, obj)
 
     def get_fields(self, request, obj=None):

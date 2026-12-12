@@ -35,7 +35,7 @@ def end_at(session):
 def overlapping_registrations(records, session):
     arrival = required_arrival(session)
     end = end_at(session)
-    candidates = records.filter(session__date__gte=arrival.date()).select_related("session")
+    candidates = records.filter(session__cancelled_at__isnull=True, session__date__gte=arrival.date()).select_related("session")
     return (record for record in candidates
             if arrival < end_at(record.session) and required_arrival(record.session) < end)
 
@@ -47,6 +47,8 @@ def database_now():
 
 
 def phase(session, now):
+    if session.cancelled_at is not None:
+        return "cancelled"
     start = timezone.make_aware(start_at(session), timezone.get_default_timezone()).astimezone(datetime_timezone.utc)
     if now >= start:
         return "started"
@@ -61,8 +63,8 @@ def confirmation(user, session):
 
 def availability(session, occupied, now):
     current = phase(session, now)
-    if current == "started":
-        return "started"
+    if current in ("started", "cancelled"):
+        return current
     if current == "locked":
         return "full" if occupied else "confirm"
     return "waitlist" if occupied else "available"
@@ -104,6 +106,8 @@ def revoke_conflicts(student, session, now):
 @transaction.atomic
 def register(session_id, user, token=None):
     session = ExamSession.objects.select_for_update().get(pk=session_id)
+    if session.cancelled_at is not None:
+        raise RegistrationDenied("场次已取消。")
     try:
         student = StudentProfile.objects.select_for_update().get(user=user)
     except StudentProfile.DoesNotExist:
@@ -155,16 +159,38 @@ def withdraw(session_id, record_id, user, *, as_publisher=False):
                 raise HandoffBusy("名额正在变动，请稍后重试。") from error
 
 
+def publisher_sessions_for_update(user):
+    return ExamSession.objects.select_for_update(of=("self",)).filter(publisher=user)
+
+
+@transaction.atomic
+def cancel_session(session_id, user):
+    session = publisher_sessions_for_update(user).get(pk=session_id)
+    # 其他场次录用时也可能撤销本场候补，按相同主键顺序串行处理。
+    list(session.registration_set.filter(status=Registration.Status.WAITLISTED)
+         .order_by("pk").select_for_update().values_list("pk", flat=True))
+    now = database_now()
+    current = phase(session, now)
+    if current == "cancelled":
+        raise RegistrationDenied("场次已取消。")
+    if current == "started":
+        raise RegistrationDenied("已开考，无法取消场次。")
+    session.cancelled_at = now
+    session.save(update_fields=["cancelled_at"])
+
+
 @transaction.atomic
 def _handoff(session_id, record_id, user, as_publisher):
-    sessions = ExamSession.objects.select_for_update(of=("self",))
     if as_publisher:
-        sessions = sessions.filter(publisher=user)
+        sessions = publisher_sessions_for_update(user)
     else:
-        sessions = sessions.filter(registration__pk=record_id, registration__student__user=user)
+        sessions = ExamSession.objects.select_for_update(of=("self",)).filter(
+            registration__pk=record_id, registration__student__user=user)
     session = sessions.get(pk=session_id)
     records = Registration.objects.filter(session=session)
     original = records.get(pk=record_id)
+    if session.cancelled_at is not None:
+        raise RegistrationDenied("场次已取消。")
     if original.status != Registration.Status.ACCEPTED:
         raise RegistrationDenied("该报名已不是当前录用记录，请刷新名单。")
 

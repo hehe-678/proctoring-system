@@ -9,6 +9,7 @@ from django.db.models.lookups import Exact
 class ExamSession(models.Model):
     publisher = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, editable=False)
     name = models.CharField(max_length=200)
+    cancelled_at = models.DateTimeField(null=True, editable=False)
     date = models.DateField()
     start_time = models.TimeField()
     end_time = models.TimeField()
