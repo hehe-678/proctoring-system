@@ -1,7 +1,11 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from queue import Queue
+from time import monotonic, sleep
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.db import connection, connections, transaction
 from django.test import TransactionTestCase
 from django.urls import reverse
 
@@ -76,6 +80,64 @@ class CorrectionTests(AttendanceFixtures, TransactionTestCase):
     def test_normal_friday_recovers_full(self):
         self.verify_recovery(self.normal, 6, "full", "1.5", "全额")
 
+    def concurrent_corrections(self, monday_first):
+        self.confirmed_pair(self.normal | {"arrival": "late"})
+        monday = self.monday_teacher, self.monday
+        friday = self.publisher, self.record
+        first, second = (monday, friday) if monday_first else (friday, monday)
+        waiting = Queue()
+
+        def submit_second():
+            def observe(execute, sql, params, many, context):
+                if "FOR UPDATE" in sql and '"registrations_studentprofile"' in sql:
+                    waiting.put(connection.connection.info.backend_pid)
+                return execute(sql, params, many, context)
+
+            try:
+                with connection.execute_wrapper(observe):
+                    return self.post(*second, self.normal, correct=True)
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction.atomic():
+                response = self.post(*first, self.normal, correct=True)
+                self.assertEqual(response.status_code, 302)
+                blocker = connection.connection.info.backend_pid
+                pending = pool.submit(submit_second)
+                waiter = waiting.get(timeout=10)
+                self.assertNotEqual(waiter, blocker)
+                deadline = monotonic() + 10
+                with connection.cursor() as cursor:
+                    while True:
+                        cursor.execute("SELECT pg_blocking_pids(%s)", [waiter])
+                        if blocker in cursor.fetchone()[0]:
+                            break
+                        self.assertLess(monotonic(), deadline, "未观察到学生行锁等待")
+                        sleep(0.01)
+            self.assertEqual(pending.result(timeout=10).status_code, 302)
+
+        for client, record in (monday, friday):
+            facts = self.facts(record)
+            self.assertEqual((facts["arrival"], facts["departure"], facts["advance_notice"]),
+                             ("on_time", "finished", False))
+            self.assertEqual(self.credit(record), (6, "full"))
+            page = self.owner.get(reverse("registration_result", args=[record.pk]))
+            self.assertContains(page, "开考时已到 · 完成全场 · 未事先告知")
+            self.assertContains(page, "认定学时：1.5 · 正常履约（全额）")
+            self.assertNotContains(page, "首次缺席后下一场计零")
+            foreign = self.record if record == self.monday else self.monday
+            self.assertEqual(self.post(client, foreign, self.absent, correct=True).status_code, 404)
+            detail = reverse("admin:exams_examsession_change", args=[foreign.session_id])
+            self.assertNotContains(client.get(detail, follow=True), foreign.session.name)
+        self.assertEqual(self.count(), 0)
+
+    def test_concurrent_corrections_monday_first(self):
+        self.concurrent_corrections(monday_first=True)
+
+    def test_concurrent_corrections_friday_first(self):
+        self.concurrent_corrections(monday_first=False)
+
     def test_correcting_first_absence_moves_penalty_after_remaining_absence(self):
         self.confirmed_pair(self.normal)
         wednesday = self.session("周三", date=self.exam.date - timedelta(days=2))
@@ -119,6 +181,9 @@ class CorrectionTests(AttendanceFixtures, TransactionTestCase):
                              reverse("admin:login") + "?next=" + url, fetch_redirect_response=False)
         self.assertEqual(self.facts(self.monday), before)
         self.assertEqual(self.post(client, self.monday, self.normal, correct=True).status_code, 302)
+        with clock_at(self.end):
+            detail = reverse("admin:exams_examsession_change", args=[self.monday.session_id])
+            self.assertContains(client.get(detail), '<option value="" selected>未事先告知</option>')
         self.assertNotContains(client.get(self.detail, follow=True), self.exam.name)
         self.assertEqual(self.post(client, self.record, self.absent, correct=True).status_code, 404)
 
@@ -170,10 +235,16 @@ class CorrectionTests(AttendanceFixtures, TransactionTestCase):
         self.assertEqual(self.count(), 1)
         self.assertEqual([(self.facts(row), self.credit(row)) for row in records], before)
         self.assertEqual(self.roster(future), original_roster)
-        self.assertEqual(self.post(self.monday_teacher, self.monday, self.absent, correct=True).status_code, 302)
-        self.assertEqual(self.count(), 2)
-        self.assertEqual(services.ineligible_reason(self.record.student, future), "累计缺席已达两次。")
-        self.assertEqual(self.roster(future), expected)
+        for _ in range(2):
+            self.assertEqual(self.post(self.monday_teacher, self.monday, self.absent, correct=True).status_code, 302)
+            for record in records:
+                facts = self.facts(record)
+                self.assertEqual((facts["arrival"], facts["departure"], facts["advance_notice"]),
+                                 ("absent", "none", True))
+                self.assertEqual(self.credit(record), (0, "absent"))
+            self.assertEqual(self.count(), 2)
+            self.assertEqual(services.ineligible_reason(self.record.student, future), "累计缺席已达两次。")
+            self.assertEqual(self.roster(future), expected)
         self.assertEqual(self.post(self.monday_teacher, self.monday, self.normal, correct=True).status_code, 302)
         self.assertEqual(self.count(), 1)
         self.assertIsNone(services.ineligible_reason(self.record.student, future))
