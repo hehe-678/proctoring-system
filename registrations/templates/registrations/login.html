@@ -1,3 +1,17 @@
 {% extends "registrations/base.html" %}
-{% block content %}<h1>学生登录</h1>
-<form method="post">{% csrf_token %}{{ form.as_p }}<input type="hidden" name="next" value="{{ next }}"><button>登录</button></form>{% endblock %}
+{% block page_title %}学生登录{% endblock %}
+{% block content %}
+<section class="sign-in">
+  <h1>学生登录</h1>
+  <form method="post">
+    {% csrf_token %}
+    {% if form.errors %}<p role="alert">登录失败，请检查用户名和密码。</p>{% endif %}
+    <label for="{{ form.username.id_for_label }}">用户名</label>
+    {{ form.username }}
+    <label for="{{ form.password.id_for_label }}">密码</label>
+    {{ form.password }}
+    <input type="hidden" name="next" value="{{ next }}">
+    <button>登录</button>
+  </form>
+</section>
+{% endblock %}

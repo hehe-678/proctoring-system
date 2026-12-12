@@ -1,0 +1,108 @@
+.student #container {
+    background: var(--darkened-bg);
+}
+.student #content {
+    box-sizing: border-box;
+    width: min(100%, 1040px);
+    margin: 0 auto;
+    padding: 32px 24px;
+    overflow-wrap: anywhere;
+}
+.student #user-tools {
+    text-transform: none;
+    font-size: 14px;
+}
+.student #logout-form { margin-left: 16px; }
+.student .breadcrumbs {
+    display: flex;
+    gap: 28px;
+    padding-block: 0;
+}
+.student .breadcrumbs a {
+    padding: 13px 0 10px;
+    border-bottom: 3px solid transparent;
+}
+.student .breadcrumbs [aria-current] {
+    color: var(--header-branding-color);
+    border-color: currentColor;
+}
+.student h1 { font-size: 23px; margin: 0 0 20px; }
+.student article, .sign-in, .student .empty {
+    border: 1px solid var(--hairline-color);
+    border-radius: 6px;
+    background: var(--body-bg);
+    padding: 20px 24px;
+    margin: 16px 0;
+    box-shadow: 0 2px 5px #132e3c09;
+}
+.student article h2, .student .record > p:first-child {
+    font-size: 17px;
+    font-weight: 600;
+    margin: 0 0 12px;
+}
+.student article h2 a::after { content: "  ›"; }
+.student article p { margin: 6px 0; line-height: 1.65; }
+.student article form, .student article .status { margin-top: 16px; }
+.student .status, .student .pending, .student .credit {
+    background: var(--darkened-bg);
+    border-left: 4px solid var(--border-color);
+    padding: 7px 12px;
+}
+.student .available, .student .accepted, .student .credit {
+    border-left: 4px solid #308367;
+}
+.student .confirm, .student .waitlist, .student .waitlisted {
+    border-left: 4px solid #ce8d27;
+}
+.student .total {
+    padding: 15px 20px;
+    font-size: 17px;
+    background: var(--secondary);
+    color: var(--primary-fg);
+    border-radius: 5px;
+}
+.student [role="alert"] {
+    padding: 12px;
+    background: var(--message-error-bg);
+    border-left: 4px solid var(--error-fg);
+}
+.student #content button {
+    background: var(--button-bg);
+    color: var(--button-fg);
+    padding: 11px 26px;
+    font-size: 15px;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+}
+.student #content button:hover { background: var(--button-hover-bg); }
+.student #content .record button { background: var(--delete-button-bg); }
+.student #content .record button:hover { background: var(--delete-button-hover-bg); }
+.student .sign-in {
+    max-width: 340px;
+    margin: 7vh auto 0;
+    padding: 0;
+    overflow: hidden;
+}
+.sign-in h1 {
+    background: var(--header-bg);
+    color: var(--header-branding-color);
+    padding: 18px 26px;
+    font-size: 20px;
+}
+.sign-in form { padding: 0 26px 28px; }
+.sign-in label { display: block; margin: 16px 0 6px; }
+.sign-in input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px;
+    font-size: 16px;
+}
+.sign-in button { width: 100%; margin-top: 24px; }
+.student :focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+@media (max-width: 640px) {
+    .student #content { padding: 22px 14px; }
+    .student article { padding: 14px; }
+    .student #site-name { font-size: 19px; }
+    .student .sign-in { margin-top: 2vh; }
+}

@@ -23,7 +23,7 @@ def sessions_with_capacity():
 
 @login_required
 def catalog(request):
-    sessions = sessions_with_capacity().order_by("date", "start_time", "pk")
+    sessions = sessions_with_capacity().filter(cancelled_at__isnull=True).order_by("date", "start_time", "pk")
     rows = ((s, required_arrival(s), availability(s, s.occupied, s.observed_at)) for s in sessions)
     return render(request, "registrations/catalog.html", {"sessions": rows})
 
@@ -65,6 +65,8 @@ def results(request, pk=None):
     ).order_by("session__date", "session__start_time", "pk")
     if pk is not None:
         records = [get_object_or_404(records, pk=pk)]
+    elif request.GET.get("include_cancelled") != "1":
+        records = records.filter(session__cancelled_at__isnull=True)
     return render_results(request, records, summary=pk is None)
 
 

@@ -141,7 +141,7 @@ class CancelSessionTests(BlockedPostFixture, HandoffFixtures, TransactionTestCas
             record.student.refresh_from_db()
             self.assertEqual(record.student.absence_count, 0)
         catalog = outsider.get(reverse("session_catalog"))
-        self.assertContains(catalog, "已取消")
+        self.assertNotContains(catalog, reverse("session_detail", args=[self.exam.pk]))
         self.assertNotContains(catalog, "original-")
         page = outsider.get(reverse("session_detail", args=[self.exam.pk]))
         self.assertContains(page, "已取消")
@@ -181,6 +181,9 @@ class CancelSessionTests(BlockedPostFixture, HandoffFixtures, TransactionTestCas
         self.assertEqual(self.apply(actor, self.session("同日场")).status_code, 302)
         self.assertEqual(self.roster(self.exam), initial)
         history = actor.get(reverse("registration_results"))
+        self.assertNotContains(history, "第一场")
+        self.assertContains(history, "改期新场 · 录用 · 场内序号 1")
+        history = actor.get(reverse("registration_results"), {"include_cancelled": "1"})
         self.assertContains(history, "第一场 · 已取消 · 候补 · 场内序号 2")
         self.assertContains(history, "改期新场 · 录用 · 场内序号 1")
 

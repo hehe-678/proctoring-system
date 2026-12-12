@@ -1,5 +1,30 @@
-<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{% block title %}监考报名{% endblock %}</title></head>
-<body>{% if user.is_authenticated %}<nav><a href="{% url 'session_catalog' %}">场次目录</a> · <a href="{% url 'registration_results' %}">我的报名</a>
-<form method="post" action="{% url 'logout' %}">{% csrf_token %}<button>退出登录</button></form></nav>{% endif %}
-<main>{% block content %}{% endblock %}</main></body></html>
+{% extends "admin/base.html" %}
+{% load static %}
+{% block title %}{% block page_title %}监考报名{% endblock %} | 学生端{% endblock %}
+{% block responsive %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'registrations/student.css' %}">
+{% endblock %}
+{% block bodyclass %}student{% endblock %}
+{% block branding %}<div id="site-name">高校监考报名系统</div>{% endblock %}
+{% block usertools %}
+<div id="user-tools">
+  {% if user.is_authenticated %}
+    <strong>学生端</strong>
+    <form id="logout-form" method="post" action="{% url 'logout' %}">
+      {% csrf_token %}<button>退出登录</button>
+    </form>
+  {% else %}学生端{% endif %}
+  {% include "admin/color_theme_toggle.html" %}
+</div>
+{% endblock %}
+{% block nav-breadcrumbs %}
+{% if user.is_authenticated %}
+<nav class="breadcrumbs" aria-label="学生导航">
+  {% with page=request.resolver_match.url_name %}
+    <a href="{% url 'session_catalog' %}" {% if page == 'session_catalog' or page == 'session_detail' or page == 'registration_apply' %}aria-current="true"{% endif %}>场次目录</a>
+    <a href="{% url 'registration_results' %}" {% if page == 'registration_results' or page == 'registration_result' or page == 'registration_withdraw' %}aria-current="true"{% endif %}>我的报名</a>
+  {% endwith %}
+</nav>
+{% endif %}
+{% endblock %}
