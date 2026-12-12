@@ -83,11 +83,56 @@ class TeacherStatisticsTests(TestCase):
         self.assertEqual(page.status_code, 200)
         bodies = re.findall(r"<tbody>(.*?)</tbody>", page.content.decode(), re.S)
         self.assertEqual(len(bodies), 2)
+        tables = []
         for body, totals in zip(bodies, (students, levels)):
+            body = re.sub(r">\s+<", "><", body)
             rows = re.findall(r'<tr><th scope="row">(.*?)</th><td>(.*?)</td><td>(.*?)</td><td>(.*?)</td></tr>', body)
+            self.assertEqual(len(rows), len(re.findall(r"<tr\b", body)))
             self.assertEqual(len(rows), len(totals))
-            self.assertEqual({unescape(name): [Decimal(hours), int(late), int(absent)]
-                              for name, hours, late, absent in rows}, totals)
+            displayed = {unescape(name): [Decimal(hours), int(late), int(absent)]
+                         for name, hours, late, absent in rows}
+            self.assertEqual(displayed, totals)
+            tables.append(displayed)
+        return tables
+
+    def test_same_level_subtotal_reconciles_with_multiple_sessions(self):
+        early = self.record(self.a, self.master, "仅早退", 1, 6)
+        both = self.record(self.a, self.master, "迟到并早退", 2)
+        successor = self.record(self.a, self.master, "关联计零", 3)
+        second_master = self.student("master-two", "masters")
+        late = self.record(self.a, second_master, "仅迟到", 4, 2)
+        for record, arrival, departure in ((early, "on_time", "early"), (both, "late", "early"),
+                                           (successor, "on_time", "finished"), (late, "late", "finished")):
+            self.submit(self.client_a, record, arrival, departure)
+        self.assertContains(self.client_a.get(self.detail(successor)), "首次缺席后下一场计零")
+
+        def reconcile(first_student, subtotal):
+            students, levels = self.assert_summary(self.client_a, [early, both, successor, late], {
+                "master-one": first_student, "master-two": [Decimal("0.25"), 1, 0],
+            })
+            self.assertEqual(levels["硕士"], subtotal)
+            self.assertEqual(levels["硕士"], [sum(column) for column in zip(*students.values())])
+
+        reconcile([Decimal("0.75"), 1, 1], [1, 2, 1])
+        self.submit(self.client_a, both, "on_time", "finished", correct=True)
+        self.assertContains(self.client_a.get(self.detail(successor)), "正常履约（全额）")
+        reconcile([Decimal("2.75"), 0, 0], [3, 1, 0])
+
+    def test_authenticated_student_cannot_read_teacher_statistics(self):
+        record = self.record(self.a, self.master, "学生已有认定", 1)
+        self.submit(self.client_a, record, "on_time", "finished")
+        client = Client(enforce_csrf_checks=True)
+        user = self.master.user
+        user.set_password("student-password")
+        user.save(update_fields=["password"])
+        login = reverse("login")
+        client.get(login)
+        client.post(login, {"username": user.username, "password": "student-password",
+                            "csrfmiddlewaretoken": client.cookies["csrftoken"].value})
+        self.assertEqual(int(client.session["_auth_user_id"]), user.pk)
+        self.assertContains(client.get(reverse("registration_results")), "累计认定学时：1")
+        self.assertRedirects(client.get(self.stats_url), reverse("admin:login") + "?next=" + self.stats_url,
+                             fetch_redirect_response=False)
 
     def test_two_publishers_and_level_totals(self):
         master = self.record(self.a, self.master, "甲硕士场", 1, 6)
