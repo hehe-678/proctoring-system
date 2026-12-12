@@ -32,17 +32,30 @@
 
 ## 项目文件结构
 
+以下列出仓库中的主要文件和目录。可直接查看[项目演示录屏](./project-recording.mp4)、[AI 对话记录](./ai-conversations/)和[实验 A 复盘](./retrospective.md)。
+
 ```text
 proctoring-system/
 ├── README.md                       # 项目说明与运行指南
+├── project-recording.mp4           # 项目演示录屏
 ├── decision-log.md                 # 人机决策日志
+├── retrospective.md                # 实验 A 的五项度量、结论与证据索引
+├── ai-conversations/               # 需求、架构、开发与审查的 AI 对话记录
 ├── manage.py                       # Django 管理命令入口
 ├── requirements.txt                # Python 依赖
-├── .gitignore
+├── .gitignore                      # Git 忽略规则
 ├── config/                         # Django 配置、路由和本机演示设置
 ├── training/                       # 培训成绩录入与资格判定
+│   └── management/commands/        # 培训成绩录入命令
 ├── exams/                          # 教师发布场次、登记出勤与查看统计
-├── registrations/                  # 学生报名、候补递补、名单锁定与学时计算
+│   └── templates/admin/exams/      # 教师端管理页面模板
+├── registrations/                  # 学生报名与监考记录
+│   ├── models.py                   # 学生档案、报名、出勤与学时数据模型
+│   ├── services.py                 # 报名、候补递补、名单锁定与学时计算
+│   ├── views.py                    # 学生端场次目录、报名与结果查询
+│   ├── templates/registrations/    # 学生端页面模板
+│   ├── static/registrations/       # 学生端样式 student.css
+│   └── management/commands/        # 缺席记录核对命令
 └── _bmad-output/
     ├── project-context.md          # 技术栈与开发规范
     ├── planning-artifacts/
