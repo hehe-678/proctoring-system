@@ -49,7 +49,7 @@ development_status:
   2-6-教师取消整场-学生释放占用并可重新报名: done
   epic-2-retrospective: optional
 
-  epic-3: in-progress
+  epic-3: done
   3-1-教师确认逐场出勤并认定本场学时: done
   3-2-学生按开考顺序取得首次缺席及下一场认定: done
   3-3-第二次缺席后分别处理未来报名: done
