@@ -285,10 +285,12 @@ def recalculate_credits(student, new_facts):
             credit.save(update_fields=["units", "reason"])
 
 
-def restrict_future_registrations(student):
+def restrict_future_registrations(student, record_ids=None):
     active = Registration.objects.filter(student=student, status__in=[
         Registration.Status.ACCEPTED, Registration.Status.WAITLISTED,
     ])
+    if record_ids is not None:
+        active = active.filter(pk__in=record_ids)
     earliest = database_now()
     sessions = list(ExamSession.objects.select_for_update().filter(
         pk__in=active.values("session_id"), cancelled_at__isnull=True,
