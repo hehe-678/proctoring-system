@@ -133,7 +133,9 @@ class CancelSessionTests(BlockedPostFixture, HandoffFixtures, TransactionTestCas
             result = reverse("registration_result", args=[record.pk])
             label = f"{record.get_status_display()} · 场内序号 {record.sequence}"
             self.assertContains(teacher_page, f"{record.student.user} · {label}")
-            self.assertContains(actor.get(result), f"已取消 · {label}")
+            page = actor.get(result)
+            self.assertContains(page, f"已取消 · {label}")
+            self.assertNotContains(page, reverse("registration_withdraw", args=[self.exam.pk, record.pk]))
             self.assertEqual(outsider.get(result).status_code, 404)
             self.assertNotContains(foreign.get(self.detail, follow=True), str(record.student.user))
             record.student.refresh_from_db()
@@ -181,3 +183,71 @@ class CancelSessionTests(BlockedPostFixture, HandoffFixtures, TransactionTestCas
         history = actor.get(reverse("registration_results"))
         self.assertContains(history, "第一场 · 已取消 · 候补 · 场内序号 2")
         self.assertContains(history, "改期新场 · 录用 · 场内序号 1")
+
+    def competing_cancellation(self, handoff):
+        for cancel_first in (False, True):
+            with self.subTest(cancel_first=cancel_first):
+                exam = self.session(f"竞争场-{cancel_first}")
+                cancel_url = reverse("admin:exams_examsession_cancel", args=[exam.pk])
+                cancel_post = (self.publisher, cancel_url, self.data)
+                if handoff:
+                    holder, owner = self.enroll(f"holder-{cancel_first}", exam)
+                    successor, candidate = self.enroll(f"next-{cancel_first}", exam)
+                    operation = (owner, *self.withdrawal(owner, holder))
+                else:
+                    profile, candidate = self.student(f"applicant-{cancel_first}")
+                    operation = (candidate, *self.form(candidate, exam))
+                first, second = (cancel_post, operation) if cancel_first else (operation, cancel_post)
+                waiting = Queue()
+
+                def second_post():
+                    def observe(execute, sql, params, many, context):
+                        if "FOR UPDATE" in sql and ExamSession._meta.db_table in sql:
+                            waiting.put(connection.connection.info.backend_pid)
+                        return execute(sql, params, many, context)
+                    try:
+                        with connection.execute_wrapper(observe):
+                            return second[0].post(*second[1:])
+                    finally:
+                        connections.close_all()
+
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    with transaction.atomic():
+                        self.assertEqual(first[0].post(*first[1:]).status_code, 302)
+                        after_first = self.roster(exam)
+                        blocker = connection.connection.info.backend_pid
+                        job = pool.submit(second_post)
+                        waiter = waiting.get(timeout=10)
+                        with connection.cursor() as cursor:
+                            deadline = monotonic() + 10
+                            while monotonic() < deadline:
+                                cursor.execute("SELECT pg_blocking_pids(%s)", [waiter])
+                                if blocker in cursor.fetchone()[0]:
+                                    break
+                                sleep(0.01)
+                            else:
+                                self.fail("未观察到第二个请求等待首个事务")
+                    response = job.result(timeout=15)
+                if cancel_first:
+                    self.assertContains(response, "已取消", status_code=400)
+                else:
+                    self.assertEqual(response.status_code, 302)
+                exam.refresh_from_db()
+                self.assertIsNotNone(exam.cancelled_at)
+                self.assertEqual(self.roster(exam), after_first)
+                if handoff:
+                    statuses = ("accepted", "waitlisted") if cancel_first else ("withdrawn", "accepted")
+                    self.assertEqual(after_first, [self.row(holder, statuses[0]), self.row(successor, statuses[1])])
+                    released = owner if cancel_first else candidate
+                else:
+                    self.assertEqual([r[1:] for r in after_first], [] if cancel_first else [(profile.pk, 1, "accepted")])
+                    released = candidate
+                other = self.session(f"重叠空场-{cancel_first}")
+                self.assertEqual(self.apply(released, other).status_code, 302)
+                self.assertEqual(Registration.objects.get(session=other).status, "accepted")
+
+    def test_registration_and_cancel_commit_orders(self):
+        self.competing_cancellation(handoff=False)
+
+    def test_promotion_and_cancel_commit_orders(self):
+        self.competing_cancellation(handoff=True)
