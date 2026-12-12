@@ -1,4 +1,4 @@
-<form method="post" action="{% url 'admin:exams_examsession_attendance' original.pk accepted.pk %}">
+<form method="post" action="{% if correct %}{% url 'admin:exams_examsession_correct_attendance' original.pk accepted.pk %}{% else %}{% url 'admin:exams_examsession_attendance' original.pk accepted.pk %}{% endif %}">
   {% csrf_token %}{{ attendance_form.as_p }}
-  <button type="submit">确认出勤</button>
+  <button type="submit">{% if correct %}更正已确认出勤{% else %}确认出勤{% endif %}</button>
 </form>

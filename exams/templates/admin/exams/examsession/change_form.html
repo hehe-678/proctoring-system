@@ -14,7 +14,8 @@
   <p>当前录用者：{{ accepted.student.user }} · 场内序号 {{ accepted.sequence }}</p>
 {% if accepted.attendance %}
   {% include "registrations/attendance.html" with facts=accepted.attendance only %}
-{% elif attendance_form %}
+{% endif %}
+{% if attendance_form %}
   {% include "admin/exams/attendance_form.html" %}
 {% endif %}
 {% if can_remove %}

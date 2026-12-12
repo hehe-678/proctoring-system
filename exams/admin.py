@@ -9,7 +9,7 @@ from django.template.response import TemplateResponse
 from django.urls import path
 from django.views.decorators.http import require_POST
 from registrations.models import Attendance, Registration
-from registrations.services import HandoffBusy, RegistrationDenied, cancel_session, confirm_attendance, database_now, phase, session_ended, withdraw
+from registrations.services import HandoffBusy, RegistrationDenied, cancel_session, confirm_attendance, correct_attendance, database_now, phase, session_ended, withdraw
 from .models import ExamSession
 
 
@@ -47,6 +47,8 @@ class ExamSessionAdmin(admin.ModelAdmin):
         return [
             path("<int:session_id>/attendance/<int:pk>/", self.admin_site.admin_view(require_POST(self.attendance)),
                  name="exams_examsession_attendance"),
+            path("<int:session_id>/attendance/<int:pk>/correct/", self.admin_site.admin_view(require_POST(self.attendance)),
+                 {"correct": True}, name="exams_examsession_correct_attendance"),
             path("<int:session_id>/cancel/", self.admin_site.admin_view(require_POST(self.cancel)),
                  name="exams_examsession_cancel"),
             path("<int:session_id>/remove/<int:pk>/", self.admin_site.admin_view(require_POST(self.remove)),
@@ -54,14 +56,15 @@ class ExamSessionAdmin(admin.ModelAdmin):
             *super().get_urls(),
         ]
 
-    def attendance(self, request, session_id, pk):
+    def attendance(self, request, session_id, pk, correct=False):
         if not self.has_view_permission(request):
             raise PermissionDenied
         form = AttendanceForm(request.POST)
         status = 400
         try:
             if form.is_valid():
-                confirm_attendance(session_id, pk, request.user, **form.cleaned_data)
+                write = correct_attendance if correct else confirm_attendance
+                write(session_id, pk, request.user, **form.cleaned_data)
                 return redirect("admin:exams_examsession_change", session_id)
         except (ExamSession.DoesNotExist, Registration.DoesNotExist):
             raise Http404
@@ -73,6 +76,7 @@ class ExamSessionAdmin(admin.ModelAdmin):
         record = get_object_or_404(session.registration_set, pk=pk, status=Registration.Status.ACCEPTED)
         return TemplateResponse(request, "admin/exams/attendance_error.html", self.admin_site.each_context(request) | {
             "original": session, "accepted": record, "attendance_form": form,
+            "correct": correct and hasattr(record, "attendance"),
         }, status=status)
 
     def cancel(self, request, session_id):
@@ -105,15 +109,20 @@ class ExamSessionAdmin(admin.ModelAdmin):
         if obj:
             now = database_now()
             current = phase(obj, now)
-            if session_ended(obj, now):
-                context['attendance_form'] = AttendanceForm()
             context["can_remove"] = current == "open"
             context["can_cancel"] = current in ("open", "locked")
             roster = obj.registration_set.select_related("student__user", "attendance__credit").order_by("sequence")
             if current == "cancelled":
                 context["history"] = roster
             else:
-                context["accepted"] = roster.filter(status=Registration.Status.ACCEPTED).first()
+                accepted = roster.filter(status=Registration.Status.ACCEPTED).first()
+                context["accepted"] = accepted
+                if accepted and session_ended(obj, now):
+                    facts = getattr(accepted, "attendance", None)
+                    context["correct"] = facts is not None
+                    initial = {"arrival": facts.arrival, "departure": facts.departure,
+                               "advance_notice": "on" if facts.advance_notice else ""} if facts else {}
+                    context["attendance_form"] = AttendanceForm(initial=initial)
         return super().render_change_form(request, context, add, change, form_url, obj)
 
     def get_fields(self, request, obj=None):

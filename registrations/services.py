@@ -250,7 +250,7 @@ def attendance_credit(facts, standard_units):
     return standard_units, reasons.FULL
 
 
-def recalculate_credits(student, new_facts):
+def recalculate_credits(student, new_facts=None):
     arrangements = Registration.objects.filter(
         student=student, status=Registration.Status.ACCEPTED, session__cancelled_at__isnull=True,
     ).order_by("session__date", "session__start_time", "pk")
@@ -260,7 +260,7 @@ def recalculate_credits(student, new_facts):
     arrangements = arrangements.filter(
         Q(session__date__lt=last_date) | Q(session__date=last_date, session__start_time__lte=last_start)
     ).select_related("session", "attendance__credit")
-    first_absence_seen = False
+    absence_count = 0
     penalize_next = False
     for arrangement in arrangements.iterator():
         successor = penalize_next
@@ -270,11 +270,9 @@ def recalculate_credits(student, new_facts):
             continue
         units, reason = attendance_credit(facts, arrangement.session.standard_units)
         if reason in (AttendanceCredit.Reason.ABSENT, AttendanceCredit.Reason.BOTH):
-            if not first_absence_seen:
-                first_absence_seen = penalize_next = True
-            if facts.pk == new_facts.pk:
-                student.absence_count += 1
-                student.save(update_fields=["absence_count"])
+            if absence_count == 0:
+                penalize_next = True
+            absence_count += 1
         elif successor:
             units, reason = 0, AttendanceCredit.Reason.NEXT
         credit = getattr(facts, "credit", None)
@@ -283,6 +281,14 @@ def recalculate_credits(student, new_facts):
         elif (credit.units, credit.reason) != (units, reason):
             credit.units, credit.reason = units, reason
             credit.save(update_fields=["units", "reason"])
+
+    # 首次确认沿用已有累计值，更正则按全部有效事实重建累计值。
+    if new_facts is not None:
+        new_absence = new_facts.credit.reason in (AttendanceCredit.Reason.ABSENT, AttendanceCredit.Reason.BOTH)
+        absence_count = student.absence_count + int(new_absence)
+    if student.absence_count != absence_count:
+        student.absence_count = absence_count
+        student.save(update_fields=["absence_count"])
 
 
 def restrict_future_registrations(student, record_ids=None):
@@ -326,9 +332,17 @@ def restrict_future_registrations(student, record_ids=None):
             release_seat(record, session, students, now, Registration.Status.RESTRICTED, allow_empty=True)
 
 
+def confirm_attendance(session_id, record_id, publisher, arrival, departure, advance_notice):
+    return _write_attendance(session_id, record_id, publisher, arrival, departure, advance_notice, correct=False)
+
+
+def correct_attendance(session_id, record_id, publisher, arrival, departure, advance_notice):
+    return _write_attendance(session_id, record_id, publisher, arrival, departure, advance_notice, correct=True)
+
+
 @retry_deadlock
 @transaction.atomic
-def confirm_attendance(session_id, record_id, publisher, arrival, departure, advance_notice):
+def _write_attendance(session_id, record_id, publisher, arrival, departure, advance_notice, *, correct):
     session = publisher_sessions_for_update(publisher).get(pk=session_id)
     record = session.registration_set.get(pk=record_id, status=Registration.Status.ACCEPTED)
     student = StudentProfile.objects.select_for_update().get(pk=record.student_id)
@@ -338,15 +352,22 @@ def confirm_attendance(session_id, record_id, publisher, arrival, departure, adv
     if (arrival not in Attendance.Arrival.values or departure not in Attendance.Departure.values
             or absent != (departure == Attendance.Departure.NONE)):
         raise RegistrationDenied("请核对到场和离场情况。")
-    facts, created = Attendance.objects.get_or_create(
-        registration=record, defaults=dict(arrival=arrival, departure=departure, advance_notice=advance_notice))
-    if not created:
+    facts = Attendance.objects.filter(registration=record).first()
+    if facts is None:
+        if correct:
+            raise RegistrationDenied("请先确认该报名的出勤。")
+        facts = Attendance.objects.create(registration=record, arrival=arrival, departure=departure,
+                                          advance_notice=advance_notice)
+    elif correct:
+        facts.arrival, facts.departure, facts.advance_notice = arrival, departure, advance_notice
+        facts.save(update_fields=["arrival", "departure", "advance_notice"])
+    else:
         if (facts.arrival, facts.departure, facts.advance_notice) != (arrival, departure, advance_notice):
             raise RegistrationDenied("该报名已确认出勤。")
         return facts.credit
 
     previous_count = student.absence_count
-    recalculate_credits(student, facts)
-    if previous_count == 1 and student.absence_count == 2:
+    recalculate_credits(student, None if correct else facts)
+    if previous_count < 2 <= student.absence_count:
         restrict_future_registrations(student)
     return facts.credit
