@@ -69,6 +69,7 @@ class AttendanceCredit(models.Model):
         EARLY = "early", "早退（半额）"
         ABSENT = "absent", "全程未到（缺席）"
         BOTH = "both", "迟到且早退（缺席）"
+        NEXT = "next", "首次缺席后下一场计零"
 
     attendance = models.OneToOneField(Attendance, on_delete=models.CASCADE, primary_key=True, related_name="credit")
     units = models.PositiveIntegerField()

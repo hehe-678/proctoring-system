@@ -144,10 +144,11 @@ class AttendanceTests(AttendanceFixtures, TestCase):
         self.assertNotContains(outsider.get(reverse("registration_results")), self.exam.name)
 
 
-class ConcurrentAttendanceTests(AttendanceFixtures, TransactionTestCase):
-    def submit_pair(self, submissions, lock_table):
-        second = Client(enforce_csrf_checks=True)
-        second.cookies = deepcopy(self.publisher.cookies)
+class ConcurrentSubmissionMixin:
+    def submit_pair(self, submissions, lock_table, second=None):
+        if second is None:
+            second = Client(enforce_csrf_checks=True)
+            second.cookies = deepcopy(self.publisher.cookies)
         barrier = Barrier(2, timeout=15)
 
         def submit(client, submission):
@@ -173,6 +174,8 @@ class ConcurrentAttendanceTests(AttendanceFixtures, TransactionTestCase):
         self.assertNotEqual(results[0][0], results[1][0])
         return [response for _, response in results]
 
+
+class ConcurrentAttendanceTests(ConcurrentSubmissionMixin, AttendanceFixtures, TransactionTestCase):
     def test_duplicate_absence_from_two_connections(self):
         data = self.data | {"arrival": "absent", "departure": "none"}
         responses = self.submit_pair([(self.url, data)] * 2, '"exams_examsession"')

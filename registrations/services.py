@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone as datetime_timezone
 
 from django.core import signing
 from django.db import OperationalError, connection, transaction
-from django.db.models import Max
+from django.db.models import Max, Q
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare
 
@@ -218,6 +218,54 @@ def session_ended(session, now):
     return now >= timezone.make_aware(end_at(session), timezone.get_default_timezone())
 
 
+def attendance_credit(facts, standard_units):
+    reasons = AttendanceCredit.Reason
+    if facts.arrival == Attendance.Arrival.ABSENT:
+        return 0, reasons.ABSENT
+    late = facts.arrival == Attendance.Arrival.LATE
+    early = facts.departure == Attendance.Departure.EARLY
+    if late and early:
+        return 0, reasons.BOTH
+    if late or early:
+        return standard_units // 2, reasons.LATE if late else reasons.EARLY
+    return standard_units, reasons.FULL
+
+
+def recalculate_credits(student, new_facts):
+    arrangements = Registration.objects.filter(
+        student=student, status=Registration.Status.ACCEPTED, session__cancelled_at__isnull=True,
+    ).order_by("session__date", "session__start_time", "pk")
+    last_date, last_start = arrangements.filter(attendance__isnull=False).values_list(
+        "session__date", "session__start_time"
+    ).last()
+    arrangements = arrangements.filter(
+        Q(session__date__lt=last_date) | Q(session__date=last_date, session__start_time__lte=last_start)
+    ).select_related("session", "attendance__credit")
+    first_absence_seen = False
+    penalize_next = False
+    for arrangement in arrangements.iterator():
+        successor = penalize_next
+        penalize_next = False
+        facts = getattr(arrangement, "attendance", None)
+        if facts is None:
+            continue
+        units, reason = attendance_credit(facts, arrangement.session.standard_units)
+        if reason in (AttendanceCredit.Reason.ABSENT, AttendanceCredit.Reason.BOTH):
+            if not first_absence_seen:
+                first_absence_seen = penalize_next = True
+            if facts.pk == new_facts.pk:
+                student.absence_count += 1
+                student.save(update_fields=["absence_count"])
+        elif successor:
+            units, reason = 0, AttendanceCredit.Reason.NEXT
+        credit = getattr(facts, "credit", None)
+        if credit is None:
+            AttendanceCredit.objects.create(attendance=facts, units=units, reason=reason)
+        elif (credit.units, credit.reason) != (units, reason):
+            credit.units, credit.reason = units, reason
+            credit.save(update_fields=["units", "reason"])
+
+
 @transaction.atomic
 def confirm_attendance(session_id, record_id, publisher, arrival, departure, advance_notice):
     session = publisher_sessions_for_update(publisher).get(pk=session_id)
@@ -236,18 +284,5 @@ def confirm_attendance(session_id, record_id, publisher, arrival, departure, adv
             raise RegistrationDenied("该报名已确认出勤。")
         return facts.credit
 
-    late = arrival == Attendance.Arrival.LATE
-    early = departure == Attendance.Departure.EARLY
-    reasons = AttendanceCredit.Reason
-    if absent or (late and early):
-        units = 0
-        reason = reasons.ABSENT if absent else reasons.BOTH
-        student.absence_count += 1
-        student.save(update_fields=["absence_count"])
-    elif late or early:
-        units = session.standard_units // 2
-        reason = reasons.LATE if late else reasons.EARLY
-    else:
-        units = session.standard_units
-        reason = reasons.FULL
-    return AttendanceCredit.objects.create(attendance=facts, units=units, reason=reason)
+    recalculate_credits(student, facts)
+    return facts.credit
