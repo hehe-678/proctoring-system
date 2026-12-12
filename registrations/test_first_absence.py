@@ -56,6 +56,24 @@ class FirstAbsenceTests(ConcurrentSubmissionMixin, AttendanceFixtures, Transacti
         self.post(self.publisher, self.record, self.late)
         self.assert_pair()
 
+    def test_monday_backfill_restores_friday_late_credit(self):
+        wednesday = self.arrangement(-2)
+        self.post(self.publisher, wednesday, self.data | {"arrival": "absent", "departure": "none"})
+        self.post(self.publisher, self.record, self.late)
+        self.assertEqual(self.credit(self.record), ("late", "finished", 0, "next"))
+        self.assertContains(self.owner.get(self.result), "首次缺席后下一场计零")
+
+        self.post(self.other, self.earlier, self.absent)
+        for absence in (self.earlier, wednesday):
+            self.assertEqual(self.credit(absence), ("absent", "none", 0, "absent"))
+        self.assertEqual(self.credit(self.record), ("late", "finished", 3, "late"))
+        self.record.student.refresh_from_db()
+        self.assertEqual(self.record.student.absence_count, 2)
+        page = self.owner.get(self.result)
+        for label in ("开考后到场", "完成全场", "认定学时：0.75", "迟到（半额）"):
+            self.assertContains(page, label)
+        self.assertNotContains(page, "首次缺席后下一场计零")
+
     def test_backfill_skips_history_and_preserves_permissions(self):
         history = [self.arrangement(-3, "withdrawn"), self.arrangement(-2, "waitlisted"),
                    self.arrangement(-1, cancelled_at=self.end - timedelta(days=2))]
@@ -135,5 +153,43 @@ class FirstAbsenceTests(ConcurrentSubmissionMixin, AttendanceFixtures, Transacti
             MigrationExecutor(connection).migrate(old)
             for first, last, arrival, departure, units, reason in scenarios:
                 self.assertEqual(self.credit(last), (arrival, departure, units, reason))
+        finally:
+            MigrationExecutor(connection).migrate(leaves)
+
+    def test_rollback_after_new_confirmation(self):
+        wednesday = self.arrangement(-2)
+        old = [("registrations", "0005_attendance_attendancecredit_and_more")]
+        current = [("registrations", "0006_first_absence_successor")]
+        executor = MigrationExecutor(connection)
+        leaves = executor.loader.graph.leaf_nodes()
+
+        def facts_and_credits(apps):
+            return list(apps.get_model("registrations", "Attendance").objects.order_by("pk").values_list(
+                "pk", "arrival", "departure", "advance_notice", "credit__units", "credit__reason"))
+
+        try:
+            executor.migrate(old)
+            apps = executor.loader.project_state(old).apps
+            for record, arrival, departure, notice, units, reason in [
+                (self.earlier, "absent", "none", True, 0, "absent"),
+                (self.record, "late", "finished", False, 3, "late"),
+            ]:
+                apps.get_model("registrations", "Attendance").objects.create(
+                    registration_id=record.pk, arrival=arrival, departure=departure, advance_notice=notice)
+                apps.get_model("registrations", "AttendanceCredit").objects.create(
+                    attendance_id=record.pk, units=units, reason=reason)
+            apps.get_model("registrations", "StudentProfile").objects.filter(pk=self.record.student_id).update(absence_count=1)
+            original = facts_and_credits(apps)
+            MigrationExecutor(connection).migrate(current)
+            self.assertEqual(facts_and_credits(apps), original)
+
+            self.post(self.publisher, wednesday, self.data | {"departure": "early", "advance_notice": "on"})
+            self.assertEqual(self.credit(wednesday), ("on_time", "early", 0, "next"))
+            self.assertEqual(self.credit(self.record), ("late", "finished", 3, "late"))
+            MigrationExecutor(connection).migrate(old)
+            self.assertEqual(facts_and_credits(apps), sorted([
+                *original, (wednesday.pk, "on_time", "early", True, 3, "early")]))
+            self.record.student.refresh_from_db()
+            self.assertEqual(self.record.student.absence_count, 1)
         finally:
             MigrationExecutor(connection).migrate(leaves)
