@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone as datetime_timezone
+from functools import wraps
 
 from django.core import signing
 from django.db import OperationalError, connection, transaction
@@ -74,12 +75,16 @@ class ConfirmationRequired(RegistrationDenied):
     pass
 
 
+def overlapping_waitlist_ids(session, student_ids):
+    waitlisted = Registration.objects.filter(student_id__in=student_ids, status=Registration.Status.WAITLISTED)
+    return {r.pk for r in overlapping_registrations(waitlisted, session)}
+
+
 def lock_handoff_records(session, student_ids, original_id=None):
     # 场次与学生已锁定。提前取得可能更新的报名行锁，避免写入时等锁跨界。
-    waitlisted = Registration.objects.filter(student_id__in=student_ids, status=Registration.Status.WAITLISTED)
-    ids = [r.pk for r in overlapping_registrations(waitlisted, session)]
+    ids = overlapping_waitlist_ids(session, student_ids)
     if original_id is not None:
-        ids.append(original_id)
+        ids.add(original_id)
     list(Registration.objects.filter(pk__in=ids).order_by("pk").select_for_update().values_list("pk", flat=True))
 
 
@@ -103,6 +108,21 @@ def revoke_conflicts(student, session, now):
     waitlisted.filter(pk__in=conflicts).update(status=Registration.Status.REVOKED)
 
 
+def retry_deadlock(operation):
+    @wraps(operation)
+    def run(*args, **kwargs):
+        for attempt in range(3):
+            try:
+                return operation(*args, **kwargs)
+            except OperationalError as error:
+                if getattr(error.__cause__, "sqlstate", None) != "40P01":
+                    raise
+                if attempt == 2:
+                    raise HandoffBusy("名额正在变动，请稍后重试。") from error
+    return run
+
+
+@retry_deadlock
 @transaction.atomic
 def register(session_id, user, token=None):
     session = ExamSession.objects.select_for_update().get(pk=session_id)
@@ -148,15 +168,9 @@ def register(session_id, user, token=None):
     return record
 
 
+@retry_deadlock
 def withdraw(session_id, record_id, user, *, as_publisher=False):
-    for attempt in range(3):
-        try:
-            return _handoff(session_id, record_id, user, as_publisher)
-        except OperationalError as error:
-            if getattr(error.__cause__, "sqlstate", None) != "40P01":
-                raise
-            if attempt == 2:
-                raise HandoffBusy("名额正在变动，请稍后重试。") from error
+    return _handoff(session_id, record_id, user, as_publisher)
 
 
 def publisher_sessions_for_update(user):
@@ -201,12 +215,17 @@ def _handoff(session_id, record_id, user, as_publisher):
     now = database_now()
     if phase(session, now) != "open":
         raise RegistrationDenied("名单已锁定，无法退出或更换录用者。")
+    release_seat(original, session, students, now, Registration.Status.WITHDRAWN, allow_empty=as_publisher)
+
+
+def release_seat(original, session, students, now, status, *, allow_empty):
+    queue = session.registration_set.filter(status=Registration.Status.WAITLISTED)
     successor = next((r for r in queue.order_by("sequence")
                       if not ineligible_reason(students[r.student_id], session)), None)
-    if successor is None and not as_publisher:
+    if successor is None and not allow_empty:
         raise RegistrationDenied("暂无合格候补，请联系发布教师。")
 
-    original.status = Registration.Status.WITHDRAWN
+    original.status = status
     original.save(update_fields=["status"])
     if successor:
         successor.status = Registration.Status.ACCEPTED
@@ -266,6 +285,46 @@ def recalculate_credits(student, new_facts):
             credit.save(update_fields=["units", "reason"])
 
 
+def restrict_future_registrations(student):
+    active = Registration.objects.filter(student=student, status__in=[
+        Registration.Status.ACCEPTED, Registration.Status.WAITLISTED,
+    ])
+    earliest = database_now()
+    sessions = list(ExamSession.objects.select_for_update().filter(
+        pk__in=active.values("session_id"), cancelled_at__isnull=True,
+        date__gte=timezone.localdate(earliest, timezone.get_default_timezone()),
+    ).order_by("pk"))
+    session_ids = [s.pk for s in sessions]
+    open_ids = [s.pk for s in sessions if phase(s, earliest) == "open"]
+    held_ids = active.filter(session_id__in=open_ids, status=Registration.Status.ACCEPTED).values("session_id")
+    candidates = Registration.objects.filter(session_id__in=held_ids, status=Registration.Status.WAITLISTED)
+    students = {s.pk: s for s in StudentProfile.objects.select_for_update().filter(
+        pk__in=candidates.values("student_id")).order_by("pk")}
+    # 候补转正还会更新其他场次中的冲突候补。先按主键锁齐这些记录，再取裁定时刻。
+    row_ids = set(active.filter(session_id__in=session_ids).values_list("pk", flat=True))
+    queues = {}
+    for session_id, student_id in candidates.values_list("session_id", "student_id"):
+        queues.setdefault(session_id, []).append(student_id)
+    for session in sessions:
+        if session.pk in queues:
+            row_ids.update(overlapping_waitlist_ids(session, queues[session.pk]))
+    rows = Registration.objects.filter(pk__in=row_ids)
+    list(rows.select_for_update().order_by("pk").values_list("pk", flat=True))
+    now = database_now()
+    own = {r.session_id: r for r in active.filter(session_id__in=session_ids)}
+    for session in sessions:
+        record = own.get(session.pk)
+        current = phase(session, now)
+        if record is None or current not in ("open", "locked"):
+            continue
+        if record.status == Registration.Status.WAITLISTED:
+            record.status = Registration.Status.RESTRICTED
+            record.save(update_fields=["status"])
+        elif current == "open":
+            release_seat(record, session, students, now, Registration.Status.RESTRICTED, allow_empty=True)
+
+
+@retry_deadlock
 @transaction.atomic
 def confirm_attendance(session_id, record_id, publisher, arrival, departure, advance_notice):
     session = publisher_sessions_for_update(publisher).get(pk=session_id)
@@ -284,5 +343,8 @@ def confirm_attendance(session_id, record_id, publisher, arrival, departure, adv
             raise RegistrationDenied("该报名已确认出勤。")
         return facts.credit
 
+    previous_count = student.absence_count
     recalculate_credits(student, facts)
+    if previous_count == 1 and student.absence_count == 2:
+        restrict_future_registrations(student)
     return facts.credit

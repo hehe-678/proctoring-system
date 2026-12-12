@@ -22,6 +22,7 @@ class Registration(models.Model):
         ENDED = "ended", "候补结束（名单已锁定）"
         WITHDRAWN = "withdrawn", "已退出"
         REVOKED = "revoked", "候补已撤销（与录用场次冲突）"
+        RESTRICTED = "restricted", "报名已撤销（累计缺席两次）"
 
     session = models.ForeignKey("exams.ExamSession", on_delete=models.PROTECT)
     student = models.ForeignKey(StudentProfile, on_delete=models.PROTECT)

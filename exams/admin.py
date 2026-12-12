@@ -58,6 +58,7 @@ class ExamSessionAdmin(admin.ModelAdmin):
         if not self.has_view_permission(request):
             raise PermissionDenied
         form = AttendanceForm(request.POST)
+        status = 400
         try:
             if form.is_valid():
                 confirm_attendance(session_id, pk, request.user, **form.cleaned_data)
@@ -66,11 +67,13 @@ class ExamSessionAdmin(admin.ModelAdmin):
             raise Http404
         except RegistrationDenied as error:
             form.add_error(None, str(error))
+            if isinstance(error, HandoffBusy):
+                status = 503
         session = get_object_or_404(self.get_queryset(request), pk=session_id)
         record = get_object_or_404(session.registration_set, pk=pk, status=Registration.Status.ACCEPTED)
         return TemplateResponse(request, "admin/exams/attendance_error.html", self.admin_site.each_context(request) | {
             "original": session, "accepted": record, "attendance_form": form,
-        }, status=400)
+        }, status=status)
 
     def cancel(self, request, session_id):
         if not self.has_view_permission(request):

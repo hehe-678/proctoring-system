@@ -52,7 +52,7 @@ def apply(request, pk):
     except ConfirmationRequired:
         return render_session(request, pk)
     except RegistrationDenied as error:
-        return render_session(request, pk, str(error), status=400)
+        return render_session(request, pk, str(error), status=503 if isinstance(error, HandoffBusy) else 400)
     return redirect("registration_result", pk=record.pk)
 
 

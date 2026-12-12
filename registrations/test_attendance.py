@@ -156,7 +156,7 @@ class ConcurrentSubmissionMixin:
             pids = []
 
             def meet_at_session_lock(execute, sql, params, many, context):
-                if "FOR UPDATE" in sql and lock_table in sql:
+                if not pids and "FOR UPDATE" in sql and lock_table in sql:
                     pids.append(connection.connection.info.backend_pid)
                     barrier.wait()
                 return execute(sql, params, many, context)
